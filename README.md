@@ -44,3 +44,29 @@ Example:
 curl -G 'http://localhost:8082/validate' \
   --data-urlencode 'uri=https://lblod.zottegem.be/LBLODWeb/Home/Overzicht/<id>/GetPublication/?filename=Agenda_....html'
 ```
+
+## Tests
+
+The tests run offline: the triplestore is replaced by an in-memory RDF dataset
+that answers the service's real SPARQL, and the validation library's network
+calls are mocked. The shape blueprints are read from the package.
+
+```bash
+npm test
+npm run test:types   # typecheck the tests (the build tsconfig excludes them)
+```
+
+- `test/resource.test.ts`: type inference against a dataset (type first, relation fallback, neither, missing `prov:wasDerivedFrom`).
+- `test/validation.test.ts`: flattening of a `ValidatedPublication` into the frontend's `errors` list.
+- `test/blueprints.test.ts`: the real library resolves each document type to a shape.
+
+Test support lives in `test/`: `mu-stub.ts` (replaces the `mu` module) and `store.ts` (answers SPARQL over a dataset).
+
+## Dependency overrides
+
+`package.json` has an `overrides` block that forces patched versions of a few transitive dependencies. These are security fixes for packages we don't depend on directly; all 27 of the original `npm audit` findings traced to two upstream chains:
+
+- **Jest** (≈25 findings): `@lblod/lib-decision-validation` → `@lblod/lib-decision-shapes` → `ts-jest` → `jest`. This project uses Vitest, so Jest is upstream build tooling only. Forcing `glob`, `minimatch` and `esbuild` clears these.
+- **`uuid@9`** (1 finding): `@comunica/expression-evaluator` pins `uuid: ^9.0.0`, which cannot reach the fixed `>=11.1.1`. The override is scoped to that package — the direct `uuid` dependency is unaffected. Comunica only calls `uuid.v4()`, which is unchanged in v11.
+
+The overrides are a temporary shim around upstream. Remove them once `@lblod/lib-decision-shapes` moves `ts-jest` to `devDependencies` and `lib-decision-validation` upgrades Comunica.

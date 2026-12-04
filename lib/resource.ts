@@ -36,18 +36,18 @@ export type ResourceInfo = {
 export async function getResourceInfo(
   resourceUri: string,
 ): Promise<ResourceInfo> {
-  const uri = sparqlEscapeUri(resourceUri);
-  const types = Object.keys(TYPES_BY_URI).map(sparqlEscapeUri).join(', ');
-  const relations = Object.keys(TYPES_BY_RELATION)
+  const safeUri = sparqlEscapeUri(resourceUri);
+  const safeTypes = Object.keys(TYPES_BY_URI).map(sparqlEscapeUri).join(', ');
+  const safeRelations = Object.keys(TYPES_BY_RELATION)
     .map(sparqlEscapeUri)
     .join(', ');
 
   const result = await query(`
     SELECT ?type ?relation ?derivedFrom
     WHERE {
-      OPTIONAL { ${uri} a ?type . FILTER(?type IN (${types})) }
-      OPTIONAL { ?x ?relation ${uri} . FILTER(?relation IN (${relations})) }
-      OPTIONAL { ${uri} <http://www.w3.org/ns/prov#wasDerivedFrom> ?derivedFrom . }
+      OPTIONAL { ${safeUri} a ?type . FILTER(?type IN (${safeTypes})) }
+      OPTIONAL { ?x ?relation ${safeUri} . FILTER(?relation IN (${safeRelations})) }
+      OPTIONAL { ${safeUri} <http://www.w3.org/ns/prov#wasDerivedFrom> ?derivedFrom . }
     }
   `);
 

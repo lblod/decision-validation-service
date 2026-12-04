@@ -3,5 +3,5 @@
     "types": ["mu-types", "node"],
     "lib": ["ES2015", "dom"]
   },
-  "exclude": ["node_modules", "contract-tests"]
+  "exclude": ["node_modules", "contract-tests", "test", "vitest.config.ts"]
 }
