@@ -14,6 +14,18 @@ export function sparqlEscapeUri(value: string) {
   return '<' + value.replace(/[\\"<>]/g, (match) => '\\' + match) + '>';
 }
 
+export function sparqlEscapeDateTime(value: Date) {
+  return (
+    '"' +
+    value.toISOString().replace(/[\\"<>]/g, (match) => '\\' + match) +
+    '"^^<http://www.w3.org/2001/XMLSchema#dateTime>'
+  );
+}
+
+export function sparqlEscapeBool(value: boolean) {
+  return `"${value}"^^<http://www.w3.org/2001/XMLSchema#boolean>`;
+}
+
 type SparqlResponse = {
   results: {
     bindings: Record<string, { type: string; value: string }>[];

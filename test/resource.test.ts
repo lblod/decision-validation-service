@@ -1,9 +1,16 @@
 import rdf from 'rdf-ext';
 import { Parser } from 'n3';
-import { beforeAll, describe, expect, test } from 'vitest';
-import { getResourceInfo } from '../lib/resource';
+import { beforeAll, describe, expect, test, vi } from 'vitest';
 import { queryHandler } from './mu-stub';
 import { runOnStore } from './store';
+
+// The service reads through @lblod/mu-auth-sudo; answer it from the in-memory
+// store instead of a real endpoint.
+vi.mock('@lblod/mu-auth-sudo', () => ({
+  querySudo: (q: string) => queryHandler.current(q),
+}));
+
+const { getResourceInfo } = await import('../lib/resource');
 
 const NS = 'https://data.vlaanderen.be/id/concept/BesluitDocumentType/';
 const AGENDA = `${NS}13fefad6-a9d6-4025-83b5-e4cbee3a8965`;

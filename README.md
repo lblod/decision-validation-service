@@ -27,17 +27,18 @@ Returns `{ "status": "ok" }`.
 
 ### `GET /validate?uri=<resource-uri>`
 
-Validates the publication the resource was derived from.
+Validates the publication the resource was derived from, and stores the
+resulting report in the triplestore (see [Stored reports](#stored-reports)).
 
 - `uri` (required): the resource to validate, URL-encoded.
 
 Responses:
 
-- `200` with `{ res, errors }` when the resource has a `prov:wasDerivedFrom` and a known type (or relation).
+- `200` with `{ res, errors }` when the resource has a `prov:wasDerivedFrom` and a known type (or relation). The response shape is unchanged; storing the report is a side effect.
 - `400` when `uri` is missing.
 - `404` when the resource is not ours to validate: it does not exist, or it has no `prov:wasDerivedFrom`. A missing `prov:wasDerivedFrom` is treated as nonexistent.
 - `422` when the resource has a `prov:wasDerivedFrom` but no known document type and no incoming relation.
-- `500` when fetching or validating the publication fails.
+- `500` when fetching or validating the publication fails, or when the report cannot be stored. Nothing is returned as `200` unless its report was written.
 
 Example:
 
@@ -45,6 +46,28 @@ Example:
 curl -G 'http://localhost:8082/validate' \
   --data-urlencode 'uri=https://lblod.zottegem.be/LBLODWeb/Home/Overzicht/<id>/GetPublication/?filename=Agenda_....html'
 ```
+
+## Stored reports
+
+Every successful validation writes one resource to the reports graph:
+
+```turtle
+<http://data.lblod.info/id/reports/<uuid>> a ext:DecisionValidationReport ;
+  sh:conforms true^^xsd:boolean ;
+  dct:created "2026-12-04T10:20:30.000Z"^^xsd:dateTime ;
+  ext:reportJson "<json of the report>" .
+```
+
+- `sh:conforms` is `true` when the flattened `errors` list is empty.
+- `ext:reportJson` holds the same `{ res, errors }` object the endpoint returns.
+  The report's `res.shaclReport` is an RDF dataset, so it is stored as its
+  Turtle serialisation rather than the dataset's internal JSON form. The JSON
+  is written with `sparqlEscapeString`.
+
+The graph defaults to `http://mu.semte.ch/graphs/validation-reports` and can
+be overridden with the `REPORTS_GRAPH` environment variable. Reads (resource
+type/`prov:wasDerivedFrom`) and the report write both go through
+`@lblod/mu-auth-sudo`.
 
 ## Tests
 
@@ -60,6 +83,7 @@ npm run test:types   # typecheck the tests (the build tsconfig excludes them)
 - `test/resource.test.ts`: type inference against a dataset (type first, relation fallback, neither, missing `prov:wasDerivedFrom`).
 - `test/validation.test.ts`: flattening of a `ValidatedPublication` into the frontend's `errors` list.
 - `test/blueprints.test.ts`: the real library resolves each document type to a shape.
+- `test/reports.test.ts`: the `ext:reportJson` serialisation (SHACL dataset as Turtle, ASCII escaping) and the graph/prefixes of the stored report.
 
 Test support lives in `test/`: `mu-stub.ts` (replaces the `mu` module) and `store.ts` (answers SPARQL over a dataset).
 

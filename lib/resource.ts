@@ -1,4 +1,5 @@
-import { query, sparqlEscapeUri } from 'mu';
+import { querySudo as query } from '@lblod/mu-auth-sudo';
+import { sparqlEscapeUri } from 'mu';
 
 // The three document types this service can validate. The value is the label the
 // validation library (@lblod/lib-decision-validation) expects.
@@ -56,7 +57,7 @@ export async function getResourceInfo(
     }
   `);
 
-  const bindings = result.results.bindings;
+  const bindings = result?.results.bindings ?? [];
 
   // No row means the resource is not ours: it does not exist, or it has no
   // prov:wasDerivedFrom to validate.

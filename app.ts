@@ -2,6 +2,7 @@
 
 import { app, errorHandler } from 'mu';
 import { getResourceInfo } from './lib/resource';
+import { storeReport } from './lib/reports';
 import { fetchPublication, validateDocumentType } from './lib/validation';
 
 app.get('/status', function (req, res) {
@@ -41,6 +42,13 @@ app.get('/validate', async function (req, res, next) {
 
     const document = await fetchPublication(info.derivedFrom);
     const report = await validateDocumentType(document, info.type);
+
+    // Side effect only: the response stays { res, errors }. A report is stored
+    // for every validation; a failure here fails the request rather than
+    // returning a report that was never persisted.
+    await storeReport(report, {
+      conforms: report.errors.length === 0,
+    });
 
     return res.send(report);
   } catch (error) {
