@@ -15,7 +15,7 @@ export const REPORTS_GRAPH =
 
 const REPORT_BASE_URI = 'http://data.lblod.info/id/reports/';
 
-/* Serialises the report to JSON for the ext:reportJson literal.
+/* Serialises the report to JSON for the ext:libDecisionValidationJSON literal.
    The report's shaclReport is an rdf-ext dataset, whose own JSON form is the
    dataset's internal indexes rather than its quads, so it is replaced by the
    library's Turtle serialisation. Everything else is already plain JSON.
@@ -38,15 +38,18 @@ export type StoredReport = {
 };
 
 export type StoreReportOptions = {
+  // The resource that was validated; written as dct:subject.
+  subject: string;
   // Whether the publication conforms to the shape.
   conforms: boolean;
   graph?: string;
   created?: Date;
 };
 
-/* Writes a validation report as an ext:DecisionValidationReport to the store.
+/* Writes a validation report as a sh:ValidationReport to the store.
    param:
    - report: the { res, errors } report returned by the endpoint
+   - options.subject: the validated resource URI (dct:subject)
    - options.conforms: whether the publication conforms to the shape
    - options.graph: the graph to write to (REPORTS_GRAPH by default)
    - options.created: dct:created (now by default)
@@ -66,11 +69,12 @@ export async function storeReport(
   await updateSudo(`
     INSERT DATA {
       GRAPH ${sparqlEscapeUri(graph)} {
-        ${sparqlEscapeUri(uri)} a <http://mu.semte.ch/vocabularies/ext/DecisionValidationReport> ;
+        ${sparqlEscapeUri(uri)} a <http://www.w3.org/ns/shacl#ValidationReport> ;
           <http://mu.semte.ch/vocabularies/core/uuid> ${sparqlEscapeString(id)} ;
+          <http://purl.org/dc/terms/subject> ${sparqlEscapeUri(options.subject)} ;
           <http://www.w3.org/ns/shacl#conforms> ${sparqlEscapeBool(options.conforms)} ;
           <http://purl.org/dc/terms/created> ${sparqlEscapeDateTime(created)} ;
-          <http://mu.semte.ch/vocabularies/ext/reportJson> ${sparqlEscapeString(json)} .
+          <http://mu.semte.ch/vocabularies/ext/libDecisionValidationJSON> ${sparqlEscapeString(json)} .
       }
     }
   `);

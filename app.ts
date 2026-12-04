@@ -47,6 +47,7 @@ app.get('/validate', async function (req, res, next) {
     // for every validation; a failure here fails the request rather than
     // returning a report that was never persisted.
     await storeReport(report, {
+      subject: uri,
       conforms: report.errors.length === 0,
     });
 

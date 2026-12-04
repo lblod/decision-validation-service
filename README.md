@@ -52,18 +52,20 @@ curl -G 'http://localhost:8082/validate' \
 Every successful validation writes one resource to the reports graph:
 
 ```turtle
-<http://data.lblod.info/id/reports/<uuid>> a ext:DecisionValidationReport ;
+<http://data.lblod.info/id/reports/<uuid>> a sh:ValidationReport ;
   mu:uuid "<uuid>" ;
+  dct:subject <resource-that-was-validated> ;
   sh:conforms true^^xsd:boolean ;
   dct:created "2026-12-04T10:20:30.000Z"^^xsd:dateTime ;
-  ext:reportJson "<json of the report>" .
+  ext:libDecisionValidationJSON "<json of the report>" .
 ```
 
+- `dct:subject` is the `uri` that was passed to `/validate`.
 - `sh:conforms` is `true` when the flattened `errors` list is empty.
-- `ext:reportJson` holds the same `{ res, errors }` object the endpoint returns.
-  The report's `res.shaclReport` is an RDF dataset, so it is stored as its
-  Turtle serialisation rather than the dataset's internal JSON form. The JSON
-  is written with `sparqlEscapeString`.
+- `ext:libDecisionValidationJSON` holds the same `{ res, errors }` object the
+  endpoint returns. The report's `res.shaclReport` is an RDF dataset, so it is
+  stored as its Turtle serialisation rather than the dataset's internal JSON
+  form. The JSON is written with `sparqlEscapeString`.
 
 The graph defaults to `http://mu.semte.ch/graphs/validation-reports` and can
 be overridden with the `REPORTS_GRAPH` environment variable. Reads (resource

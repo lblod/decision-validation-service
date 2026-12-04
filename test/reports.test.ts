@@ -17,6 +17,7 @@ const { reportToJson, storeReport } = await import('../lib/reports');
 
 const SHACL = 'http://www.w3.org/ns/shacl#';
 const XSD_BOOLEAN = 'http://www.w3.org/2001/XMLSchema#boolean';
+const SUBJECT = 'https://example.org/zittingen/1/notulen';
 
 function reportWithDataset(): ValidationReport {
   const dataset = rdf.dataset([
@@ -71,6 +72,7 @@ describe('storeReport', () => {
     const created = new Date('2026-12-04T10:20:30.000Z');
 
     const stored = await storeReport(reportWithDataset(), {
+      subject: SUBJECT,
       conforms: false,
       created,
     });
@@ -84,18 +86,20 @@ describe('storeReport', () => {
       'GRAPH <http://mu.semte.ch/graphs/validation-reports>',
     );
     expect(text).toContain(
-      `<${stored.uri}> a <http://mu.semte.ch/vocabularies/ext/DecisionValidationReport>`,
+      `<${stored.uri}> a <http://www.w3.org/ns/shacl#ValidationReport>`,
     );
     expect(text).toContain(
       `<http://mu.semte.ch/vocabularies/core/uuid> """${stored.id}"""`,
     );
+    expect(text).toContain(`<http://purl.org/dc/terms/subject> <${SUBJECT}>`);
     expect(text).toContain(`<${SHACL}conforms> "false"^^<${XSD_BOOLEAN}>`);
+    // Second precision, as in the report format.
     expect(text).toContain(
       '<http://purl.org/dc/terms/created> "2026-12-04T10:20:30.000Z"^^<http://www.w3.org/2001/XMLSchema#dateTime>',
     );
     // The JSON is a sparqlEscapeString literal: wrapped in """...""" with
     // quotes/backslashes escaped. Unescaping it yields the report as JSON.
-    const match = text.match(/reportJson> """(.*)""" \./);
+    const match = text.match(/libDecisionValidationJSON> """(.*)""" \./);
     expect(match).not.toBeNull();
     const json = match![1].replace(/\\(.)/g, '$1');
     expect(() => JSON.parse(json)).not.toThrow();
@@ -104,6 +108,7 @@ describe('storeReport', () => {
   test('honours a configured graph', async () => {
     updateSudo.mockClear();
     await storeReport(reportWithDataset(), {
+      subject: SUBJECT,
       conforms: true,
       graph: 'http://example.org/reports',
     });
