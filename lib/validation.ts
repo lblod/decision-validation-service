@@ -11,6 +11,7 @@ import type {
 } from '@lblod/lib-decision-validation/dist/types/index.js';
 import { MaturityLevel } from '@lblod/lib-decision-validation/dist/types/index.js';
 import type { Bindings } from '@comunica/types';
+import { debug, error } from './log.js';
 import type { DocumentType } from './resource';
 
 if (typeof globalThis.fetch !== 'function') {
@@ -78,12 +79,13 @@ export async function fetchPublicationWithRetry(
   let lastError: unknown;
   for (let attempt = 1; attempt <= options.maxAttempts; attempt++) {
     try {
+      debug(`fetching ${url} (attempt ${attempt}/${options.maxAttempts})`);
       return await fetchPublication(url);
-    } catch (error) {
-      lastError = error;
-      console.error(
+    } catch (e) {
+      lastError = e;
+      error(
         `Fetching ${url} failed (attempt ${attempt}/${options.maxAttempts}):`,
-        error instanceof Error ? error.message : error,
+        e instanceof Error ? e.message : e,
       );
       if (attempt < options.maxAttempts) {
         await new Promise((resolve) => setTimeout(resolve, options.intervalMs));

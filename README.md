@@ -108,6 +108,28 @@ the resource without a report, so a later run tries again.
 | `FETCH_RETRY_INTERVAL_MS` | `10000` | Wait between two fetch attempts. |
 | `REPORTS_GRAPH` | `http://mu.semte.ch/graphs/validation-reports` | Graph the reports are read from and written to. |
 | `SERVICE_URI` | `http://data.lblod.info/id/services/decision-validation` | Written as `prov:wasGeneratedBy` on every report; only reports with this URI count as "already validated". |
+| `LOG_LEVEL` | (unset) | Set to `debug` to log the progress of every run. Warnings and errors are always logged. |
+
+### Logging
+
+Every line is prefixed with its level: `[debug]`, `[warn]` or `[error]`.
+Warnings and errors are always written; `[debug]` lines only when
+`LOG_LEVEL=debug`. A debug run shows what the service is doing:
+
+```
+[debug] looking for up to 100 resource(s) without a report
+[debug] validating 2 resource(s)
+[debug] [1/2] http://example.org/a
+[debug] fetching http://example.org/a/publication.html (attempt 1/3)
+[debug] [1/2] http://example.org/a: validated
+[debug] Validated 2 resource(s): 2 validated, 0 fetch failed, 0 failed.
+```
+
+The scheduler's debug lines name what triggered a run (`cron` or `delta`),
+whether a tick was skipped, and whether a delta queued a run after the
+current one. `LOG_LEVEL` only affects this service's own logging; the
+template's SPARQL logging is configured separately (`LOG_SPARQL_ALL`,
+`LOG_SPARQL_QUERIES`, `LOG_SPARQL_UPDATES`).
 
 The integer variables must be integers; `FETCH_MAX_ATTEMPTS` must be at least
 1 and `VALIDATION_BATCH_SIZE` at least 1. The service refuses to start

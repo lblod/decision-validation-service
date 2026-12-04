@@ -12,6 +12,7 @@ import { validateBatch } from './lib/batch';
 import { storeReport } from './lib/reports';
 import { getResourceInfo } from './lib/resource';
 import { ValidationScheduler } from './lib/scheduler';
+import { error } from './lib/log';
 import {
   fetchPublicationWithRetry,
   validateDocumentType,
@@ -25,7 +26,7 @@ const job = CronJob.from({
   cronTime: VALIDATION_CRON,
   onTick: () => scheduler.requestFromCron(),
   start: true,
-  errorHandler: (error) => console.error('Validation cron failed:', error),
+  errorHandler: (e) => error('Validation cron failed:', e),
 });
 
 app.get('/status', function (req, res) {
@@ -78,12 +79,9 @@ app.get('/validate', async function (req, res, next) {
     });
 
     return res.send(report);
-  } catch (error) {
-    console.error(
-      `Validation of ${uri} failed:`,
-      error instanceof Error ? error.stack : error,
-    );
-    return next(error);
+  } catch (e) {
+    error(`Validation of ${uri} failed:`, e instanceof Error ? e.stack : e);
+    return next(e);
   }
 });
 
@@ -100,7 +98,8 @@ app.use(errorHandler);
 console.log(
   `Validating up to ${VALIDATION_BATCH_SIZE} resource(s) every run, ` +
     `cron "${VALIDATION_CRON}", fetching a publication up to ` +
-    `${FETCH_MAX_ATTEMPTS} time(s) with ${FETCH_RETRY_INTERVAL_MS}ms between attempts.`,
+    `${FETCH_MAX_ATTEMPTS} time(s) with ${FETCH_RETRY_INTERVAL_MS}ms between attempts ` +
+    '(set LOG_LEVEL=debug for progress).',
 );
 
 // Exposed for tests and debugging.

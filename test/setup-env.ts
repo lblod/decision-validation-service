@@ -7,3 +7,4 @@ process.env.VALIDATION_BATCH_SIZE = '5';
 process.env.FETCH_MAX_ATTEMPTS = '2';
 process.env.FETCH_RETRY_INTERVAL_MS = '0';
 process.env.VALIDATION_CRON = '0 * * * *';
+process.env.LOG_LEVEL = 'debug';

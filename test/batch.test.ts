@@ -47,18 +47,23 @@ function untypedResource(uri: string): ResourceToValidate {
   return { uri, info: { derivedFrom: `${uri}/publication.html` } };
 }
 
+/* The tests run with LOG_LEVEL=debug (test/setup-env.ts) so the debug lines
+   are produced and the summary can be checked. */
+const log = await import('../lib/log');
+
 function setUp(resources: ResourceToValidate[]) {
   getUnvalidatedResources.mockResolvedValue(resources);
   fetchPublicationWithRetry.mockResolvedValue([]);
   validateDocumentType.mockResolvedValue(OK_REPORT);
   storeReport.mockResolvedValue(null);
-  vi.spyOn(console, 'log').mockImplementation(() => undefined);
-  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.spyOn(log, 'debug').mockImplementation(() => undefined);
+  vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+  vi.spyOn(log, 'error').mockImplementation(() => undefined);
 }
 
 // The summary validateBatch logs once every run.
 function summary(): string {
-  return vi.mocked(console.log).mock.calls.at(-1)?.[0] as string;
+  return vi.mocked(log.debug).mock.calls.at(-1)?.[0] as string;
 }
 
 describe('validateBatch', () => {
@@ -99,7 +104,7 @@ describe('validateBatch', () => {
     await validateBatch();
 
     expect(storeReport).not.toHaveBeenCalled();
-    expect(console.error).toHaveBeenCalledWith(
+    expect(log.error).toHaveBeenCalledWith(
       'Validation of http://example.org/a failed:',
       expect.stringContaining('without a known document type'),
     );
@@ -148,7 +153,7 @@ describe('validateBatch', () => {
     expect(summary()).toContain(
       '1 resource(s): 0 validated, 0 fetch failed, 1 failed',
     );
-    expect(console.error).toHaveBeenCalledWith(
+    expect(log.error).toHaveBeenCalledWith(
       'Validation of http://example.org/a failed:',
       expect.stringContaining('shape broken'),
     );

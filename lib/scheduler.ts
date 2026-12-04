@@ -5,6 +5,8 @@
    - A delta that arrives while a run is in progress schedules one more run
      after it. Deltas arriving during that queued run coalesce into it.
 */
+import { debug, error } from './log.js';
+
 export class ValidationScheduler {
   private running: Promise<void> | null = null;
   private queued = false;
@@ -14,18 +16,21 @@ export class ValidationScheduler {
   /* Requests a run on behalf of a delta. */
   requestFromDelta(): void {
     if (this.running) {
+      debug('delta: a run is in progress, queueing one more run after it');
       this.queued = true;
       return;
     }
+    debug('delta: starting a run');
     this.start();
   }
 
   /* Requests a run on behalf of the cron: skipped while one is in progress. */
   requestFromCron(): void {
     if (this.running) {
-      console.log('Validation still in progress, waiting for the next tick.');
+      debug('cron: a run is in progress, skipping this tick');
       return;
     }
+    debug('cron: starting a run');
     this.start();
   }
 
@@ -44,16 +49,16 @@ export class ValidationScheduler {
   private async run(): Promise<void> {
     try {
       await this.validate();
-    } catch (error) {
-      console.error(
-        'Validation run failed:',
-        error instanceof Error ? error.stack : error,
-      );
+    } catch (e) {
+      error('Validation run failed:', e instanceof Error ? e.stack : e);
     } finally {
       this.running = null;
       if (this.queued) {
+        debug('starting the run queued by a delta');
         this.queued = false;
         this.start();
+      } else {
+        debug('run finished, no queued run');
       }
     }
   }

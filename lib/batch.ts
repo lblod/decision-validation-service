@@ -13,6 +13,7 @@ import {
 } from './validation';
 import type { ValidationReport } from './validation';
 import type { Bindings } from '@comunica/types';
+import { debug, error } from './log.js';
 import type { DocumentType } from './resource';
 
 export type ResourceToValidate = {
@@ -94,10 +95,10 @@ async function fetchAndValidate(
 }
 
 // Logs a resource whose validation or storage failed.
-function logFailure(uri: string, error: unknown): void {
-  console.error(
+function logFailure(uri: string, cause: unknown): void {
+  error(
     `Validation of ${uri} failed:`,
-    error instanceof Error ? error.stack : error,
+    cause instanceof Error ? cause.stack : cause,
   );
 }
 
@@ -108,33 +109,42 @@ function logFailure(uri: string, error: unknown): void {
    next run picks it up again.
 */
 export async function validateBatch(): Promise<void> {
+  debug(
+    `looking for up to ${VALIDATION_BATCH_SIZE} resource(s) without a report`,
+  );
   const resources = await getUnvalidatedResources(
     REPORTS_GRAPH,
     VALIDATION_BATCH_SIZE,
   );
 
   if (resources.length === 0) {
+    debug('no resources without a report, nothing to do');
     return;
   }
+  debug(`validating ${resources.length} resource(s)`);
 
   // sequentially validate each resource, trying not to overload vendors
   const outcomes: ValidationOutcome[] = [];
   for (let index = 0; index < resources.length; index++) {
     const resource = resources[index];
+    debug(`[${index + 1}/${resources.length}] ${resource.uri}`);
     let outcome: ValidationOutcome;
     try {
       outcome = await validateResource(resource);
-    } catch (error) {
-      outcome = { uri: resource.uri, outcome: 'failed', error };
+    } catch (e) {
+      outcome = { uri: resource.uri, outcome: 'failed', error: e };
     }
     if (outcome.outcome === 'failed') {
       logFailure(outcome.uri, outcome.error);
     }
+    debug(
+      `[${index + 1}/${resources.length}] ${resource.uri}: ${outcome.outcome}`,
+    );
     outcomes.push(outcome);
   }
 
   const failed = outcomes.filter((outcome) => outcome.outcome === 'failed');
-  console.log(
+  debug(
     `Validated ${outcomes.length} resource(s): ` +
       `${outcomes.filter((o) => o.outcome === 'validated').length} validated, ` +
       `${outcomes.filter((o) => o.outcome === 'fetch-failed').length} fetch failed, ` +
