@@ -86,6 +86,9 @@ describe('storeReport', () => {
     expect(text).toContain(
       `<${stored.uri}> a <http://mu.semte.ch/vocabularies/ext/DecisionValidationReport>`,
     );
+    expect(text).toContain(
+      `<http://mu.semte.ch/vocabularies/core/uuid> """${stored.id}"""`,
+    );
     expect(text).toContain(`<${SHACL}conforms> "false"^^<${XSD_BOOLEAN}>`);
     expect(text).toContain(
       '<http://purl.org/dc/terms/created> "2026-12-04T10:20:30.000Z"^^<http://www.w3.org/2001/XMLSchema#dateTime>',

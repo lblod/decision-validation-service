@@ -53,6 +53,7 @@ Every successful validation writes one resource to the reports graph:
 
 ```turtle
 <http://data.lblod.info/id/reports/<uuid>> a ext:DecisionValidationReport ;
+  mu:uuid "<uuid>" ;
   sh:conforms true^^xsd:boolean ;
   dct:created "2026-12-04T10:20:30.000Z"^^xsd:dateTime ;
   ext:reportJson "<json of the report>" .

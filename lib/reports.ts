@@ -67,6 +67,7 @@ export async function storeReport(
     INSERT DATA {
       GRAPH ${sparqlEscapeUri(graph)} {
         ${sparqlEscapeUri(uri)} a <http://mu.semte.ch/vocabularies/ext/DecisionValidationReport> ;
+          <http://mu.semte.ch/vocabularies/core/uuid> ${sparqlEscapeString(id)} ;
           <http://www.w3.org/ns/shacl#conforms> ${sparqlEscapeBool(options.conforms)} ;
           <http://purl.org/dc/terms/created> ${sparqlEscapeDateTime(created)} ;
           <http://mu.semte.ch/vocabularies/ext/reportJson> ${sparqlEscapeString(json)} .
