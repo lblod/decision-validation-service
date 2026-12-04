@@ -17,6 +17,7 @@
     "eslint-plugin-prettier": "^5.5.7",
     "mu-types": "github:rahien/mu-types",
     "n3": "^2.13.12",
+    "patch-package": "^8.0.1",
     "prettier": "^3.10.2",
     "rdf-ext": "^2.6.0",
     "typescript": "^6.0.3",
@@ -25,6 +26,7 @@
   "scripts": {
     "lint:js": "eslint . --cache",
     "lint:js:fix": "eslint . --cache --fix",
+    "postinstall": "patch-package",
     "test": "vitest run",
     "test:types": "tsc --noEmit --skipLibCheck -p tsconfig.test.json"
   },

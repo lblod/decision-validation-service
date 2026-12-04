@@ -112,3 +112,22 @@ The lockfile therefore has a top-level 5.1.1 plus nested 10.4.3/11.5.4 copies.
 
 Remove this pin once the template stops overriding `lru-cache` (i.e. when the
 Node 24 template ships a Comunica-compatible `lru-cache` at the top level).
+
+## Patched dependency: `@lblod/mu-auth-sudo`
+
+`patches/@lblod+mu-auth-sudo+1.1.0.patch` removes one line from the library:
+
+```js
+headers.append('Content-Length', formData.toString().length.toString());
+```
+
+`mu-auth-sudo` set `Content-Length` manually on its SPARQL POST. When the request
+is dispatched by undici 8 (pulled in through Comunica's http actor), undici
+rejects it with `InvalidArgumentError: invalid content-length header`
+(`UND_ERR_INVALID_ARG`), surfacing as `TypeError: fetch failed`. The header is
+redundant — undici derives the correct length from the body — so removing it is
+safe.
+
+The patch is applied by `postinstall: patch-package`. Remove it, the `patches/`
+file and the `postinstall` hook once `@lblod/mu-auth-sudo` no longer sets the
+header itself.
