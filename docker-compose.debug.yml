@@ -1,7 +1,6 @@
 services:
   decision-validation:
     build: ./
-    image: semtech/mu-javascript-template:1.9.1
     restart: no
     environment:
       TZ: Europe/Brussels

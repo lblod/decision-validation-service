@@ -1,0 +1,222 @@
+import {
+  fetchDocument,
+  getBlueprintOfDocumentType,
+  getExampleOfDocumentType,
+  validatePublication,
+} from '@lblod/lib-decision-validation';
+import type {
+  ValidatedPublication,
+  ValidatedProperty,
+  specificMaturityLevelReport,
+} from '@lblod/lib-decision-validation/dist/types';
+import type { Bindings } from '@comunica/types';
+import type { DocumentType } from './resource';
+
+if (typeof globalThis.fetch !== 'function') {
+  throw new Error('global fetch is not available in this runtime');
+}
+
+export type ValidationError = {
+  url: string;
+  path: string;
+  messages: string[];
+};
+
+// The report the frontend consumes: the raw ValidatedPublication plus the
+// flattened errors derived from it (mirrors frontend-validation-tool).
+export type ValidationReport = {
+  res: ValidatedPublication;
+  errors: ValidationError[];
+};
+
+const DOCUMENT_CLASS_URI = 'http://xmlns.com/foaf/0.1/Document';
+
+/* Validates a publication against the shape of its document type.
+   param:
+   - document: the RDFa publication, parsed into Comunica bindings
+   - documentType: the type whose shape to validate against
+   returns:
+   - the same { res, errors } object the frontend builds
+*/
+export async function validateDocumentType(
+  document: Bindings[],
+  documentType: DocumentType,
+): Promise<ValidationReport> {
+  const blueprint = await getBlueprintOfDocumentType(documentType);
+  const example = getExampleOfDocumentType(documentType);
+  const res = await validatePublication(document, blueprint, example);
+  const errors = buildErrors(res);
+  return { res, errors };
+}
+
+/* Downloads and parses a publication's RDFa.
+   param:
+   - url: the URL prov:wasDerivedFrom pointed at
+   returns:
+   - the publication as Comunica bindings
+*/
+export async function fetchPublication(url: string): Promise<Bindings[]> {
+  return fetchDocument(url);
+}
+
+function getLocalName(uri?: string): string {
+  if (!uri) return '';
+  const match = uri.match(/[#/]([^#/]+)$/);
+  return match?.[1] ?? uri;
+}
+
+function getPropertyErrorMessages(
+  value: string[] | object[],
+  actualCount?: number,
+  maxCount?: number,
+): string[] {
+  if (
+    maxCount !== undefined &&
+    actualCount !== undefined &&
+    actualCount > maxCount
+  ) {
+    return ['Bevat te veel waardes.'];
+  }
+  const isBlank = value.every((v) => typeof v === 'string' && !/[^\s]/.test(v));
+  return isBlank ? ['Waarde mag niet leeg zijn'] : (value as string[]);
+}
+
+function createIndexOfUri(res: ValidatedPublication): Map<string, number> {
+  const indexOfUri = new Map<string, number>();
+  for (const c of res.classes) {
+    for (const o of c.objects) {
+      indexOfUri.set(o.uri, c.objects.indexOf(o) + 1);
+    }
+  }
+  return indexOfUri;
+}
+
+function isCompliantObject(object: any): boolean {
+  if (object.validCount !== object.totalCount) return false;
+  if (object.sparqlValidationResults?.length) return false;
+  return (object.properties ?? []).every(
+    (property: any) =>
+      property.valid !== false && !property.sparqlValidationResults?.length,
+  );
+}
+
+function hasCompliantDocument(collection: any): boolean {
+  return (
+    collection.classURI === DOCUMENT_CLASS_URI &&
+    collection.objects.some(isCompliantObject)
+  );
+}
+
+function getErrorsFromMaturityLevel(
+  res: ValidatedPublication,
+): ValidationError[] {
+  const errors: ValidationError[] = [];
+  Object.entries(res.maturityLevelReport ?? {}).forEach(([key, value]) => {
+    if (
+      key !== 'maturityLevel1Report' &&
+      key !== 'maturityLevel2Report' &&
+      key !== 'maturityLevel3Report'
+    ) {
+      return;
+    }
+    const report = value as specificMaturityLevelReport;
+    const maturityLevelString = `(Maturiteit: ${report.maturityLevel})`;
+
+    report.missingClasses.forEach((missingClass) => {
+      const classIndex = res.classes.findIndex(
+        (c) => c.classURI === missingClass,
+      );
+      if (classIndex !== -1) {
+        errors.push({
+          url: `#validationBlock-${classIndex + 1}`,
+          path: `${res.classes[classIndex]?.className ?? missingClass} ${maturityLevelString}`,
+          messages: ['Klasse niet gevonden'],
+        });
+      }
+    });
+    report.missingOptionalProperties.forEach((missing) => {
+      const classIndex = res.classes.findIndex(
+        (c) => c.classURI === missing.targetClass,
+      );
+      if (classIndex !== -1) {
+        errors.push({
+          url: `#validationBlock-${classIndex + 1}`,
+          path: `${res.classes[classIndex]?.className ?? missing.targetClass} ${maturityLevelString}`,
+          messages: ['Optionele eigenschap werd nergens gebruikt.'],
+        });
+      }
+    });
+    report.mandatarissenThatAreNotDereferenced?.forEach((mandataris) => {
+      errors.push({
+        url: '',
+        path: `Mandataris ${maturityLevelString}`,
+        messages: [
+          `${mandataris} is geen correcte URI uit de mandatendatabank.`,
+        ],
+      });
+    });
+  });
+  return errors;
+}
+
+/* Flattens a ValidatedPublication into the errors list the frontend shows.
+   param:
+   - res: the validation result
+   returns:
+   - the list of { url, path, messages } entries
+*/
+function buildErrors(res: ValidatedPublication): ValidationError[] {
+  const indexOfUri = createIndexOfUri(res);
+  let errors: ValidationError[] = [];
+
+  res.classes.forEach((obj, classIndex) => {
+    if (hasCompliantDocument(obj)) return;
+    obj.objects.forEach((object, objectIndex) => {
+      object.sparqlValidationResults?.forEach((sparqlResult) => {
+        const localName = getLocalName(sparqlResult.resultPath);
+        const maturityLevelString = sparqlResult.maturityLevel
+          ? `(Maturiteit: ${sparqlResult.maturityLevel})`
+          : '';
+        errors.push({
+          url: `#validationBlock-${classIndex + 1}-${objectIndex + 1}`,
+          path: `${object.className} ${indexOfUri.get(object.uri)} > ${localName} ${maturityLevelString}`,
+          messages: [sparqlResult.resultMessage],
+        });
+      });
+      object.properties.forEach((property, propertyIndex) => {
+        const newProperty = property as ValidatedProperty;
+        let url = `#validationBlock-${classIndex + 1}-${objectIndex + 1}-${propertyIndex + 1}`;
+        if (!newProperty.valid) {
+          if (obj.count === 1) {
+            url = `#validationBlock-${classIndex + 1}-${propertyIndex + 1}`;
+          }
+          const maturityLevelString = newProperty.maturityLevel
+            ? `(Maturiteit: ${newProperty.maturityLevel})`
+            : '';
+          errors.push({
+            url,
+            path: `${object.className} ${indexOfUri.get(object.uri)} > ${property.name} ${maturityLevelString}`,
+            messages: getPropertyErrorMessages(
+              property.value,
+              newProperty.actualCount,
+              newProperty.maxCount,
+            ),
+          });
+        }
+        newProperty.sparqlValidationResults?.forEach((sparqlResult) => {
+          const maturityLevelString = sparqlResult.maturityLevel
+            ? `(Maturiteit: ${sparqlResult.maturityLevel})`
+            : '';
+          errors.push({
+            url,
+            path: `${object.className} ${indexOfUri.get(object.uri)} > ${property.name} ${maturityLevelString}`,
+            messages: [sparqlResult.resultMessage],
+          });
+        });
+      });
+    });
+  });
+
+  errors = errors.concat(getErrorsFromMaturityLevel(res));
+  return errors;
+}
