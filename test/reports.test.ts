@@ -14,6 +14,7 @@ vi.mock('@lblod/mu-auth-sudo', () => ({
 }));
 
 const { reportToJson, storeReport } = await import('../lib/reports');
+import { SERVICE_URI } from '../lib/env';
 
 const SHACL = 'http://www.w3.org/ns/shacl#';
 const XSD_BOOLEAN = 'http://www.w3.org/2001/XMLSchema#boolean';
@@ -92,6 +93,9 @@ describe('storeReport', () => {
       `<http://mu.semte.ch/vocabularies/core/uuid> """${stored.id}"""`,
     );
     expect(text).toContain(`<http://purl.org/dc/terms/subject> <${SUBJECT}>`);
+    expect(text).toContain(
+      `<http://www.w3.org/ns/prov#wasGeneratedBy> <${SERVICE_URI}>`,
+    );
     expect(text).toContain(`<${SHACL}conforms> "false"^^<${XSD_BOOLEAN}>`);
     // Second precision, as in the report format.
     expect(text).toContain(

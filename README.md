@@ -32,11 +32,14 @@ Besides the debug endpoint below, the service validates resources on its own:
   report, not just the ones in the delta.
 
 The batch query looks for resources with `prov:wasDerivedFrom` and a known
-type or relation that lack a report. Resources without `prov:wasDerivedFrom`
-are not included: there is nothing to fetch for them. Every listed resource
-therefore has a known type; a listed resource without one is a bug in the
-listing and fails that resource's validation with an error, rather than being
-silently skipped.
+type or relation that lack a report **from this service**. Every report the
+service writes carries `prov:wasGeneratedBy` with `SERVICE_URI`, and only such
+reports count as "already validated": a report written by another service in
+the same graph does not exclude a resource. Resources without
+`prov:wasDerivedFrom` are not included: there is nothing to fetch for them.
+Every listed resource therefore has a known type; a listed resource without
+one is a bug in the listing and fails that resource's validation with an
+error, rather than being silently skipped.
 
 Only one run happens at a time:
 
@@ -104,6 +107,7 @@ the resource without a report, so a later run tries again.
 | `FETCH_MAX_ATTEMPTS` | `3` | Fetch attempts per publication before a fetch-failure report is written. |
 | `FETCH_RETRY_INTERVAL_MS` | `10000` | Wait between two fetch attempts. |
 | `REPORTS_GRAPH` | `http://mu.semte.ch/graphs/validation-reports` | Graph the reports are read from and written to. |
+| `SERVICE_URI` | `http://data.lblod.info/id/services/decision-validation` | Written as `prov:wasGeneratedBy` on every report; only reports with this URI count as "already validated". |
 
 The integer variables must be integers; `FETCH_MAX_ATTEMPTS` must be at least
 1 and `VALIDATION_BATCH_SIZE` at least 1. The service refuses to start
@@ -149,10 +153,15 @@ Every successful validation writes one resource to the reports graph:
 <http://data.lblod.info/id/reports/<uuid>> a sh:ValidationReport ;
   mu:uuid "<uuid>" ;
   dct:subject <resource-that-was-validated> ;
+  prov:wasGeneratedBy <http://data.lblod.info/id/services/decision-validation> ;
   sh:conforms true^^xsd:boolean ;
   dct:created "2026-12-04T10:20:30.000Z"^^xsd:dateTime ;
   ext:libDecisionValidationJSON "<json of the report>" .
 ```
+
+- `prov:wasGeneratedBy` is the service's own `SERVICE_URI`. It is what the
+  batch looks for: only a report from this service means the resource has
+  been validated.
 
 - `dct:subject` is the `uri` that was passed to `/validate`.
 - `sh:conforms` is `true` when the flattened `errors` list is empty.
@@ -164,7 +173,9 @@ Every successful validation writes one resource to the reports graph:
   form. The JSON is written with `sparqlEscapeString`.
 
 The graph defaults to `http://mu.semte.ch/graphs/validation-reports` and can
-be overridden with the `REPORTS_GRAPH` environment variable. Reads (resource
+be overridden with the `REPORTS_GRAPH` environment variable. The service's own
+URI defaults to `http://data.lblod.info/id/services/decision-validation` and
+can be overridden with `SERVICE_URI`. Reads (resource
 type/`prov:wasDerivedFrom`) and the report write both go through
 `@lblod/mu-auth-sudo`.
 
@@ -183,7 +194,7 @@ npm run test:types   # typecheck the tests (the build tsconfig excludes them)
 - `test/validation.test.ts`: flattening of a `ValidatedPublication` into the frontend's `errors` list.
 - `test/blueprints.test.ts`: the real library resolves each document type to a shape.
 - `test/reports.test.ts`: the `ext:reportJson` serialisation (SHACL dataset as Turtle, ASCII escaping) and the graph/prefixes of the stored report.
-- `test/batch-query.test.ts`: which resources the cron picks up (known type/relation, no report in the reports graph, limit).
+- `test/batch-query.test.ts`: which resources the cron picks up (known type/relation, no report from this service in the reports graph, limit, reports from another service ignored).
 - `test/batch.test.ts`: the batch itself: validates one resource at a time, writes a fetch-failure report, fails a resource listed without a document type, leaves a resource without a report when validation fails, keeps going after a failure.
 - `test/fetch-retry.test.ts`: at most `maxAttempts` fetches, an interval between attempts, the last error rethrown.
 - `test/scheduler.test.ts`: one run at a time, cron ticks skipped, deltas queued and coalesced.

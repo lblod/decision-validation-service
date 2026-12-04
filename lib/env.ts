@@ -24,3 +24,10 @@ export const FETCH_RETRY_INTERVAL_MS = readInt(
   10_000,
   0,
 );
+
+// The service's own URI, written as prov:wasGeneratedBy on every report it
+// creates. A resource only counts as validated when it has a report from this
+// service, so reports from elsewhere do not block validation.
+export const SERVICE_URI =
+  process.env.SERVICE_URI ??
+  'http://data.lblod.info/id/services/decision-validation';

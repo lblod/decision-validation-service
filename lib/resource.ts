@@ -1,5 +1,6 @@
 import { querySudo as query } from '@lblod/mu-auth-sudo';
 import { sparqlEscapeUri } from 'mu';
+import { SERVICE_URI } from './env';
 
 // The three document types this service can validate. The value is the label the
 // validation library (@lblod/lib-decision-validation) expects.
@@ -179,7 +180,9 @@ function toResourceInfo(
   return { uri, info };
 }
 
-/* Lists resources this service validates that have no report yet.
+/* Lists resources this service validates that have no report from this
+   service yet. A report written by another service does not count: only a
+   report with prov:wasGeneratedBy SERVICE_URI means "already validated".
    param:
    - reportsGraph: the graph to look for existing reports in
    - limit: the maximum number of resources to return
@@ -210,7 +213,8 @@ export async function getUnvalidatedResources(
       FILTER NOT EXISTS {
         GRAPH ${sparqlEscapeUri(reportsGraph)} {
           ?report <http://purl.org/dc/terms/subject> ?resource ;
-            a <http://www.w3.org/ns/shacl#ValidationReport> .
+            a <http://www.w3.org/ns/shacl#ValidationReport> ;
+            <http://www.w3.org/ns/prov#wasGeneratedBy> ${sparqlEscapeUri(SERVICE_URI)} .
         }
       }
     }
