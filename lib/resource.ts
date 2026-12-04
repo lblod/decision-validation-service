@@ -23,7 +23,7 @@ const TYPES_BY_RELATION: Record<string, DocumentType> = {
 
 export type ResourceInfo = {
   type?: DocumentType;
-  derivedFrom?: string;
+  derivedFrom: string;
 };
 
 /* Looks up a resource's type and the URL it was derived from.
@@ -31,28 +31,41 @@ export type ResourceInfo = {
    - resourceUri: the resource to look up
    returns:
    - the inferred document type (type first, then incoming relation) and the
-     prov:wasDerivedFrom URL, when present in the store
+     prov:wasDerivedFrom URL, or undefined when the store has no such resource.
+     A resource without a prov:wasDerivedFrom is indistinguishable from a
+     nonexistent one: it is not something this service validates.
 */
 export async function getResourceInfo(
   resourceUri: string,
-): Promise<ResourceInfo> {
+): Promise<ResourceInfo | undefined> {
   const safeUri = sparqlEscapeUri(resourceUri);
-  const safeTypes = Object.keys(TYPES_BY_URI).map(sparqlEscapeUri).join(', ');
-  const safeRelations = Object.keys(TYPES_BY_RELATION)
+  // VALUES takes a whitespace-separated list (unlike IN, which takes commas).
+  const valueTypes = Object.keys(TYPES_BY_URI).map(sparqlEscapeUri).join(' ');
+  const valueRelations = Object.keys(TYPES_BY_RELATION)
     .map(sparqlEscapeUri)
-    .join(', ');
+    .join(' ');
 
   const result = await query(`
-    SELECT ?type ?relation ?derivedFrom
+    SELECT (SAMPLE(?typeBinding) AS ?type)
+           (SAMPLE(?relationBinding) AS ?relation)
+           (SAMPLE(?derivedFromBinding) AS ?derivedFrom)
     WHERE {
-      OPTIONAL { ${safeUri} a ?type . FILTER(?type IN (${safeTypes})) }
-      OPTIONAL { ?x ?relation ${safeUri} . FILTER(?relation IN (${safeRelations})) }
-      OPTIONAL { ${safeUri} <http://www.w3.org/ns/prov#wasDerivedFrom> ?derivedFrom . }
+      ${safeUri} <http://www.w3.org/ns/prov#wasDerivedFrom> ?derivedFromBinding .
+      OPTIONAL { ${safeUri} a ?typeBinding . VALUES ?typeBinding { ${valueTypes} } }
+      OPTIONAL { ?x ?relationBinding ${safeUri} . VALUES ?relationBinding { ${valueRelations} } }
     }
   `);
 
   const bindings = result.results.bindings;
-  const info: ResourceInfo = {};
+
+  // No row means the resource is not ours: it does not exist, or it has no
+  // prov:wasDerivedFrom to validate.
+  const derivedBinding = bindings.find((b) => b.derivedFrom);
+  if (!derivedBinding) {
+    return undefined;
+  }
+
+  const info: ResourceInfo = { derivedFrom: derivedBinding.derivedFrom.value };
 
   // Type first, fall back to relation.
   const typeBinding = bindings.find((b) => b.type);
@@ -63,11 +76,6 @@ export async function getResourceInfo(
     if (relationBinding) {
       info.type = TYPES_BY_RELATION[relationBinding.relation.value];
     }
-  }
-
-  const derivedBinding = bindings.find((b) => b.derivedFrom);
-  if (derivedBinding) {
-    info.derivedFrom = derivedBinding.derivedFrom.value;
   }
 
   return info;

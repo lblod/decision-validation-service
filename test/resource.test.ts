@@ -34,8 +34,9 @@ const ttl = `
   prov:wasDerivedFrom <${DERIVED}> .
 <http://example.org/zitting> besluit:heeftNotulen <http://example.org/both> .
 
-# No type, no relation, no derivation
-<http://example.org/unknown> a <http://xmlns.com/foaf/0.1/Document> .
+# Derived but with no known type and no known relation
+<http://example.org/unknown> a <http://xmlns.com/foaf/0.1/Document> ;
+  prov:wasDerivedFrom <${DERIVED}> .
 
 # Notulen type with no derivedFrom
 <http://example.org/noderived> a <${NOTULEN}> .
@@ -62,17 +63,26 @@ describe('getResourceInfo', () => {
 
   test('prefers the type over a conflicting relation', async () => {
     const info = await getResourceInfo('http://example.org/both');
-    expect(info.type).toBe('Besluitenlijst');
+    expect(info?.type).toBe('Besluitenlijst');
   });
 
   test('returns no type when neither a known type nor a known relation exists', async () => {
-    const info = await getResourceInfo('http://example.org/unknown');
-    expect(info.type).toBeUndefined();
+    expect(await getResourceInfo('http://example.org/unknown')).toEqual({
+      derivedFrom: DERIVED,
+    });
   });
 
-  test('returns the type but no derivedFrom when prov:wasDerivedFrom is missing', async () => {
-    const info = await getResourceInfo('http://example.org/noderived');
-    expect(info).toEqual({ type: 'Notulen' });
+  test('treats a resource without prov:wasDerivedFrom as nonexistent', async () => {
+    expect(
+      await getResourceInfo('http://example.org/noderived'),
+    ).toBeUndefined();
+  });
+
+  test('treats an unknown resource the same as one without prov:wasDerivedFrom', async () => {
+    const missing = await getResourceInfo('http://example.org/nope');
+    const underived = await getResourceInfo('http://example.org/noderived');
+    expect(missing).toBeUndefined();
+    expect(underived).toBeUndefined();
   });
 
   test('escapes the resource URI in the query instead of interpolating it raw', async () => {

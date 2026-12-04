@@ -33,9 +33,10 @@ Validates the publication the resource was derived from.
 
 Responses:
 
-- `200` with `{ res, errors }` when the resource has a known type (or relation) and a `prov:wasDerivedFrom`.
+- `200` with `{ res, errors }` when the resource has a `prov:wasDerivedFrom` and a known type (or relation).
 - `400` when `uri` is missing.
-- `422` when the resource cannot be validated: it has no known document type and no incoming relation, or no `prov:wasDerivedFrom`.
+- `404` when the resource is not ours to validate: it does not exist, or it has no `prov:wasDerivedFrom`. A missing `prov:wasDerivedFrom` is treated as nonexistent.
+- `422` when the resource has a `prov:wasDerivedFrom` but no known document type and no incoming relation.
 - `500` when fetching or validating the publication fails.
 
 Example:

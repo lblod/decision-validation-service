@@ -27,15 +27,15 @@ app.get('/validate', async function (req, res, next) {
   try {
     const info = await getResourceInfo(uri);
 
-    if (!info.type) {
-      return res.status(422).send({
-        message: `Resource ${uri} cannot be validated: it has no known document type and no incoming heeftAgenda/heeftBesluitenlijst/heeftNotulen relation.`,
+    if (!info) {
+      return res.status(404).send({
+        message: `Resource ${uri} cannot be validated: no such resource with a prov:wasDerivedFrom exists.`,
       });
     }
 
-    if (!info.derivedFrom) {
+    if (!info.type) {
       return res.status(422).send({
-        message: `Resource ${uri} cannot be validated: it has no prov:wasDerivedFrom to fetch the publication from.`,
+        message: `Resource ${uri} cannot be validated: it has no known document type and no incoming heeftAgenda/heeftBesluitenlijst/heeftNotulen relation.`,
       });
     }
 
