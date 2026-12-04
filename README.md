@@ -95,3 +95,20 @@ Test support lives in `test/`: `mu-stub.ts` (replaces the `mu` module) and `stor
 - **`uuid@9`** (1 finding): `@comunica/expression-evaluator` pins `uuid: ^9.0.0`, which cannot reach the fixed `>=11.1.1`. The override is scoped to that package — the direct `uuid` dependency is unaffected. Comunica only calls `uuid.v4()`, which is unchanged in v11.
 
 The overrides are a temporary shim around upstream. Remove them once `@lblod/lib-decision-shapes` moves `ts-jest` to `devDependencies` and `lib-decision-validation` upgrades Comunica.
+
+## The `lru-cache` pin
+
+`lru-cache@5.1.1` is a direct dependency on purpose, and must not be removed. The
+`semtech/mu-javascript-template` image overrides the top-level `lru-cache` with
+5.1.1. Comunica's `@comunica/actor-context-preprocess-query-source-identify`
+(a dependency of the validation library) requires `^10`, where `LRUCache` is a
+class; v5 exposes it as a plain function, so `new LRUCache()` crashed the service
+on startup with `LRUCache is not a constructor`.
+
+Declaring the same 5.1.1 at our top level makes the existing slot match what the
+template provides, so npm nests each `>=10` consumer's copy under its own
+package (`…/node_modules/lru-cache`), out of reach of the template's override.
+The lockfile therefore has a top-level 5.1.1 plus nested 10.4.3/11.5.4 copies.
+
+Remove this pin once the template stops overriding `lru-cache` (i.e. when the
+Node 24 template ships a Comunica-compatible `lru-cache` at the top level).
