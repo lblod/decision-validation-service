@@ -5,6 +5,8 @@ export default defineConfig({
   test: {
     include: ['test/**/*.test.ts'],
     environment: 'node',
+    // Sets the env the service reads at load time; see test/setup-env.ts.
+    setupFiles: ['test/setup-env.ts'],
   },
   resolve: {
     alias: {

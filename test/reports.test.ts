@@ -14,6 +14,7 @@ vi.mock('@lblod/mu-auth-sudo', () => ({
 }));
 
 const { reportToJson, storeReport } = await import('../lib/reports');
+import { SERVICE_URI } from '../lib/env';
 
 const SHACL = 'http://www.w3.org/ns/shacl#';
 const XSD_BOOLEAN = 'http://www.w3.org/2001/XMLSchema#boolean';
@@ -92,6 +93,9 @@ describe('storeReport', () => {
       `<http://mu.semte.ch/vocabularies/core/uuid> """${stored.id}"""`,
     );
     expect(text).toContain(`<http://purl.org/dc/terms/subject> <${SUBJECT}>`);
+    expect(text).toContain(
+      `<http://www.w3.org/ns/prov#wasGeneratedBy> <${SERVICE_URI}>`,
+    );
     expect(text).toContain(`<${SHACL}conforms> "false"^^<${XSD_BOOLEAN}>`);
     // Second precision, as in the report format.
     expect(text).toContain(
@@ -115,5 +119,32 @@ describe('storeReport', () => {
     const text = updateSudo.mock.calls[0][0];
     expect(text).toContain('GRAPH <http://example.org/reports>');
     expect(text).toContain(`<${SHACL}conforms> "true"^^<${XSD_BOOLEAN}>`);
+  });
+
+  test('marks a fetch failure with ext:fetchFailed', async () => {
+    updateSudo.mockClear();
+    await storeReport(reportWithDataset(), {
+      subject: SUBJECT,
+      conforms: false,
+      fetchFailed: true,
+    });
+    const text = updateSudo.mock.calls[0][0];
+    expect(text).toContain(
+      '<http://mu.semte.ch/vocabularies/ext/fetchFailed> "true"^^<http://www.w3.org/2001/XMLSchema#boolean>',
+    );
+  });
+
+  test('leaves ext:fetchFailed out of a real validation report', async () => {
+    updateSudo.mockClear();
+    await storeReport(reportWithDataset(), {
+      subject: SUBJECT,
+      conforms: true,
+    });
+    const text = updateSudo.mock.calls[0][0];
+    expect(text).not.toContain('fetchFailed');
+    // The fetchFailed line is empty but leaves no dangling separator: the
+    // predicate after it still starts with its own semicolon-terminated line.
+    expect(text).toContain(`<${SHACL}conforms> "true"^^<${XSD_BOOLEAN}> ;\n`);
+    expect(text).toContain('<http://purl.org/dc/terms/created> "');
   });
 });

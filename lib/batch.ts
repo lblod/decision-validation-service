@@ -1,0 +1,143 @@
+import {
+  FETCH_MAX_ATTEMPTS,
+  FETCH_RETRY_INTERVAL_MS,
+  VALIDATION_BATCH_SIZE,
+} from './env';
+import { REPORTS_GRAPH, storeReport } from './reports';
+import { getUnvalidatedResources } from './resource';
+import type { ResourceInfo } from './resource';
+import {
+  buildFetchFailureReport,
+  fetchPublicationWithRetry,
+  validateDocumentType,
+} from './validation';
+import type { ValidationReport } from './validation';
+import type { Bindings } from '@comunica/types';
+import type { DocumentType } from './resource';
+
+export type ResourceToValidate = {
+  uri: string;
+  info: ResourceInfo;
+};
+
+export type ValidationOutcome =
+  | { uri: string; outcome: 'validated'; report: ValidationReport }
+  | { uri: string; outcome: 'fetch-failed'; report: ValidationReport }
+  | { uri: string; outcome: 'failed'; error: unknown };
+
+// Downloads and parses a publication, retrying a failed fetch as configured.
+function fetchWithConfiguredRetries(url: string): Promise<Bindings[]> {
+  return fetchPublicationWithRetry(url, {
+    maxAttempts: FETCH_MAX_ATTEMPTS,
+    intervalMs: FETCH_RETRY_INTERVAL_MS,
+  });
+}
+
+/* Validates one of the listed resources.
+   - The batch query only lists resources with a known document type, so a
+     resource without one is a bug in the listing: it throws rather than
+     silently validating nothing.
+   - The publication is fetched with retries; a fetch that keeps failing still
+     gets a report, stating the fetch failed.
+   - Any other error (validation, storing) is thrown, so the batch can report
+     it; the resource is left without a report and a later run tries again.
+*/
+async function validateResource(
+  resource: ResourceToValidate,
+): Promise<ValidationOutcome> {
+  const { uri, info } = resource;
+
+  if (!info.type) {
+    throw new Error(
+      `Resource ${uri} was listed for validation without a known document type.`,
+    );
+  }
+
+  const { report, fetchFailed } = await fetchAndValidate(info);
+
+  // Every outcome is stored the same way; a fetch-failure report carries the
+  // error, so it is written with conforms false and marked as a failed fetch.
+  await storeReport(report, {
+    subject: uri,
+    conforms: report.errors.length === 0,
+    fetchFailed,
+  });
+
+  return { uri, outcome: fetchFailed ? 'fetch-failed' : 'validated', report };
+}
+
+/* Fetches the publication and validates it, or builds a report saying the
+   fetch failed. A validation error is thrown: the resource is left without a
+   report, so a later run tries again.
+   param:
+   - info: the resource's type and prov:wasDerivedFrom URL
+   returns:
+   - the report and whether it is a fetch-failure report
+*/
+async function fetchAndValidate(
+  info: ResourceInfo,
+): Promise<{ report: ValidationReport; fetchFailed: boolean }> {
+  let document: Bindings[];
+  try {
+    document = await fetchWithConfiguredRetries(info.derivedFrom);
+  } catch (error) {
+    return {
+      report: buildFetchFailureReport(info.derivedFrom, error),
+      fetchFailed: true,
+    };
+  }
+  const report = await validateDocumentType(
+    document,
+    info.type as DocumentType,
+  );
+  return { report, fetchFailed: false };
+}
+
+// Logs a resource whose validation or storage failed.
+function logFailure(uri: string, error: unknown): void {
+  console.error(
+    `Validation of ${uri} failed:`,
+    error instanceof Error ? error.stack : error,
+  );
+}
+
+/* Validates up to VALIDATION_BATCH_SIZE resources that have no report yet, one
+   after another: the publications are fetched from the vendors' sites, so they
+   are never fetched concurrently. The outcome of every resource is logged; a
+   resource whose validation or storage failed is left without a report, so the
+   next run picks it up again.
+*/
+export async function validateBatch(): Promise<void> {
+  const resources = await getUnvalidatedResources(
+    REPORTS_GRAPH,
+    VALIDATION_BATCH_SIZE,
+  );
+
+  if (resources.length === 0) {
+    return;
+  }
+
+  // sequentially validate each resource, trying not to overload vendors
+  const outcomes: ValidationOutcome[] = [];
+  for (let index = 0; index < resources.length; index++) {
+    const resource = resources[index];
+    let outcome: ValidationOutcome;
+    try {
+      outcome = await validateResource(resource);
+    } catch (error) {
+      outcome = { uri: resource.uri, outcome: 'failed', error };
+    }
+    if (outcome.outcome === 'failed') {
+      logFailure(outcome.uri, outcome.error);
+    }
+    outcomes.push(outcome);
+  }
+
+  const failed = outcomes.filter((outcome) => outcome.outcome === 'failed');
+  console.log(
+    `Validated ${outcomes.length} resource(s): ` +
+      `${outcomes.filter((o) => o.outcome === 'validated').length} validated, ` +
+      `${outcomes.filter((o) => o.outcome === 'fetch-failed').length} fetch failed, ` +
+      `${failed.length} failed.`,
+  );
+}
