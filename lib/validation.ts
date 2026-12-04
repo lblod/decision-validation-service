@@ -4,10 +4,11 @@ import {
   getExampleOfDocumentType,
   validatePublication,
 } from '@lblod/lib-decision-validation';
-import type {
-  ValidatedPublication,
-  ValidatedProperty,
-  specificMaturityLevelReport,
+import {
+  MaturityLevel,
+  type ValidatedPublication,
+  type ValidatedProperty,
+  type specificMaturityLevelReport,
 } from '@lblod/lib-decision-validation/dist/types';
 import type { Bindings } from '@comunica/types';
 import type { DocumentType } from './resource';
@@ -59,6 +60,64 @@ export async function fetchPublication(url: string): Promise<Bindings[]> {
   return fetchDocument(url);
 }
 
+/* Downloads a publication, retrying a failed fetch. Only fetching is retried;
+   the caller validates the result.
+   param:
+   - url: the URL prov:wasDerivedFrom pointed at
+   - options.maxAttempts: total number of attempts (at least 1)
+   - options.intervalMs: wait before each retry
+   returns:
+   - the publication as Comunica bindings
+   throws:
+   - the last fetch error once every attempt failed
+*/
+export async function fetchPublicationWithRetry(
+  url: string,
+  options: { maxAttempts: number; intervalMs: number },
+): Promise<Bindings[]> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= options.maxAttempts; attempt++) {
+    try {
+      return await fetchPublication(url);
+    } catch (error) {
+      lastError = error;
+      console.error(
+        `Fetching ${url} failed (attempt ${attempt}/${options.maxAttempts}):`,
+        error instanceof Error ? error.message : error,
+      );
+      if (attempt < options.maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, options.intervalMs));
+      }
+    }
+  }
+  throw lastError;
+}
+
+/* Builds the report written for a publication that could not be fetched. The
+   publication was never parsed, so there is no SHACL report: the JSON of
+   `{ res, errors }` is what gets stored.
+   param:
+   - publicationUrl: the URL prov:wasDerivedFrom pointed at
+   - error: the last fetch error
+   returns:
+   - { res, errors } with the fetch failure as the only error
+*/
+export function buildFetchFailureReport(
+  publicationUrl: string,
+  error: unknown,
+): ValidationReport {
+  const message = `Failed to fetch the publication: ${
+    error instanceof Error ? error.message : String(error)
+  }`;
+  return {
+    res: {
+      classes: [],
+      maturity: MaturityLevel.Niveau0,
+    },
+    errors: [{ url: '', path: publicationUrl, messages: [message] }],
+  };
+}
+
 function getLocalName(uri?: string): string {
   if (!uri) return '';
   const match = uri.match(/[#/]([^#/]+)$/);
@@ -83,11 +142,12 @@ function getPropertyErrorMessages(
 
 function createIndexOfUri(res: ValidatedPublication): Map<string, number> {
   const indexOfUri = new Map<string, number>();
-  for (const c of res.classes) {
-    for (const o of c.objects) {
-      indexOfUri.set(o.uri, c.objects.indexOf(o) + 1);
-    }
-  }
+  res.classes.forEach((classCollection) => {
+    classCollection.objects.forEach((object) => {
+      const objectIndex = classCollection.objects.indexOf(object) + 1;
+      indexOfUri.set(object.uri, objectIndex);
+    });
+  });
   return indexOfUri;
 }
 

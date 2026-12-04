@@ -81,3 +81,145 @@ export async function getResourceInfo(
 
   return info;
 }
+
+type Binding = { value: string } | undefined;
+
+type BatchRow = {
+  resource: Binding;
+  type: Binding;
+  relation: Binding;
+  derivedFrom: Binding;
+};
+
+/* The document type a resource's rdf:type or incoming relation points at.
+   The batch query only returns resources matched on one of these types or
+   relations (the VALUES lists are built from the tables below), so a
+   resource without a known type cannot appear here. If one does, the tables
+   and the query disagree and there is no safe report to write: throw rather
+   than skip the resource silently.
+   param:
+   - uri: the resource, for the error
+   - type: the bound rdf:type URI, if the row has one
+   - relation: the bound incoming relation URI, if the row has one
+   returns:
+   - the document type (type first, then relation)
+   throws:
+   - when neither points at a known type
+*/
+function inferType(
+  uri: string,
+  type: Binding,
+  relation: Binding,
+): DocumentType {
+  if (type) {
+    return getKnownType(uri, type, TYPES_BY_URI, 'rdf:type');
+  }
+  if (relation) {
+    return getKnownType(uri, relation, TYPES_BY_RELATION, 'relation');
+  }
+  throw new Error(
+    `Resource ${uri} was listed for validation but has neither a known type nor a known relation.`,
+  );
+}
+
+function getKnownType(
+  uri: string,
+  binding: { value: string },
+  types: Record<string, DocumentType>,
+  kind: string,
+): DocumentType {
+  const found = types[binding.value];
+  if (!found) {
+    throw new Error(
+      `Resource ${uri} was matched on ${kind} ${binding.value}, which has no document type.`,
+    );
+  }
+  return found;
+}
+
+/* Groups query bindings by the resource they describe, dropping rows without a
+   resource URI or a prov:wasDerivedFrom. A resource can have one row per
+   type/relation, so each group keeps every row.
+   param:
+   - rows: the bindings of the batch query
+   returns:
+   - the rows by resource URI
+*/
+function groupRowsByResource(rows: BatchRow[]): Map<string, BatchRow[]> {
+  const byResource = new Map<string, BatchRow[]>();
+  for (const row of rows) {
+    const uri = row.resource?.value;
+    if (uri && row.derivedFrom?.value) {
+      byResource.set(uri, [...(byResource.get(uri) ?? []), row]);
+    }
+  }
+  return byResource;
+}
+
+/* Turns one resource's rows into its ResourceInfo. Like getResourceInfo, the
+   type wins over a conflicting relation.
+   param:
+   - uri: the resource URI
+   - rows: the resource's rows, at least one
+   returns:
+   - the resource URI with its info
+*/
+function toResourceInfo(
+  uri: string,
+  rows: BatchRow[],
+): { uri: string; info: ResourceInfo } {
+  const info: ResourceInfo = {
+    derivedFrom: rows[0].derivedFrom!.value,
+    type: inferType(
+      uri,
+      rows.find((row) => row.type)?.type,
+      rows.find((row) => row.relation)?.relation,
+    ),
+  };
+  return { uri, info };
+}
+
+/* Lists resources this service validates that have no report yet.
+   param:
+   - reportsGraph: the graph to look for existing reports in
+   - limit: the maximum number of resources to return
+   returns:
+   - up to `limit` resources with their type (undefined when neither a known
+     type nor a known relation exists) and prov:wasDerivedFrom URL
+*/
+export async function getUnvalidatedResources(
+  reportsGraph: string,
+  limit: number,
+): Promise<{ uri: string; info: ResourceInfo }[]> {
+  const valueTypes = Object.keys(TYPES_BY_URI).map(sparqlEscapeUri).join(' ');
+  const valueRelations = Object.keys(TYPES_BY_RELATION)
+    .map(sparqlEscapeUri)
+    .join(' ');
+
+  const result = await query(`
+    SELECT DISTINCT ?resource ?type ?relation ?derivedFrom
+    WHERE {
+      ?resource <http://www.w3.org/ns/prov#wasDerivedFrom> ?derivedFrom .
+      {
+        ?resource a ?type .
+        VALUES ?type { ${valueTypes} }
+      } UNION {
+        ?x ?relation ?resource .
+        VALUES ?relation { ${valueRelations} }
+      }
+      FILTER NOT EXISTS {
+        GRAPH ${sparqlEscapeUri(reportsGraph)} {
+          ?report <http://purl.org/dc/terms/subject> ?resource ;
+            a <http://www.w3.org/ns/shacl#ValidationReport> .
+        }
+      }
+    }
+    LIMIT ${Number(limit)}
+  `);
+
+  const rows = (result?.results.bindings ?? []) as unknown as BatchRow[];
+
+  return [...groupRowsByResource(rows)].map(([uri, resourceRows]) =>
+    toResourceInfo(uri, resourceRows),
+  );
+}

@@ -42,6 +42,9 @@ export type StoreReportOptions = {
   subject: string;
   // Whether the publication conforms to the shape.
   conforms: boolean;
+  // Whether the publication could not be fetched; written as ext:fetchFailed.
+  // Not written when false.
+  fetchFailed?: boolean;
   graph?: string;
   created?: Date;
 };
@@ -51,6 +54,7 @@ export type StoreReportOptions = {
    - report: the { res, errors } report returned by the endpoint
    - options.subject: the validated resource URI (dct:subject)
    - options.conforms: whether the publication conforms to the shape
+   - options.fetchFailed: true when the publication could not be fetched
    - options.graph: the graph to write to (REPORTS_GRAPH by default)
    - options.created: dct:created (now by default)
    returns:
@@ -65,6 +69,11 @@ export async function storeReport(
   const graph = options.graph ?? REPORTS_GRAPH;
   const created = options.created ?? new Date();
   const json = await reportToJson(report);
+  // Only a fetch failure is marked as such; the predicate is left out of a
+  // report of a real validation rather than written as false.
+  const fetchFailed = options.fetchFailed
+    ? `<http://mu.semte.ch/vocabularies/ext/fetchFailed> ${sparqlEscapeBool(true)} ;`
+    : '';
 
   await updateSudo(`
     INSERT DATA {
@@ -73,6 +82,7 @@ export async function storeReport(
           <http://mu.semte.ch/vocabularies/core/uuid> ${sparqlEscapeString(id)} ;
           <http://purl.org/dc/terms/subject> ${sparqlEscapeUri(options.subject)} ;
           <http://www.w3.org/ns/shacl#conforms> ${sparqlEscapeBool(options.conforms)} ;
+          ${fetchFailed}
           <http://purl.org/dc/terms/created> ${sparqlEscapeDateTime(created)} ;
           <http://mu.semte.ch/vocabularies/ext/libDecisionValidationJSON> ${sparqlEscapeString(json)} .
       }

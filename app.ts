@@ -1,9 +1,32 @@
 // see https://github.com/mu-semtech/mu-javascript-template for more info
 
 import { app, errorHandler } from 'mu';
-import { getResourceInfo } from './lib/resource';
+import { CronJob } from 'cron';
+import {
+  FETCH_MAX_ATTEMPTS,
+  FETCH_RETRY_INTERVAL_MS,
+  VALIDATION_BATCH_SIZE,
+  VALIDATION_CRON,
+} from './lib/env';
+import { validateBatch } from './lib/batch';
 import { storeReport } from './lib/reports';
-import { fetchPublication, validateDocumentType } from './lib/validation';
+import { getResourceInfo } from './lib/resource';
+import { ValidationScheduler } from './lib/scheduler';
+import {
+  fetchPublicationWithRetry,
+  validateDocumentType,
+} from './lib/validation';
+
+const scheduler = new ValidationScheduler(() => validateBatch());
+
+/* The cron that validates every resource that has no report yet, one batch
+   per tick. A tick that fires while a run is in progress is skipped. */
+const job = CronJob.from({
+  cronTime: VALIDATION_CRON,
+  onTick: () => scheduler.requestFromCron(),
+  start: true,
+  errorHandler: (error) => console.error('Validation cron failed:', error),
+});
 
 app.get('/status', function (req, res) {
   res.send({
@@ -40,7 +63,10 @@ app.get('/validate', async function (req, res, next) {
       });
     }
 
-    const document = await fetchPublication(info.derivedFrom);
+    const document = await fetchPublicationWithRetry(info.derivedFrom, {
+      maxAttempts: FETCH_MAX_ATTEMPTS,
+      intervalMs: FETCH_RETRY_INTERVAL_MS,
+    });
     const report = await validateDocumentType(document, info.type);
 
     // Side effect only: the response stays { res, errors }. A report is stored
@@ -61,4 +87,21 @@ app.get('/validate', async function (req, res, next) {
   }
 });
 
+/* Triggers a validation run for the deltas that arrived. The delta message
+   itself is ignored: the run looks for every resource without a report.
+   A delta during a run schedules one run after it. */
+app.post('/delta', function (req, res) {
+  scheduler.requestFromDelta();
+  return res.status(200).send();
+});
+
 app.use(errorHandler);
+
+console.log(
+  `Validating up to ${VALIDATION_BATCH_SIZE} resource(s) every run, ` +
+    `cron "${VALIDATION_CRON}", fetching a publication up to ` +
+    `${FETCH_MAX_ATTEMPTS} time(s) with ${FETCH_RETRY_INTERVAL_MS}ms between attempts.`,
+);
+
+// Exposed for tests and debugging.
+export { job, scheduler };

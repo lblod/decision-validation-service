@@ -19,6 +19,96 @@ Type inference:
 | Besluitenlijst | `.../BesluitDocumentType/3fa67785-ffdc-4b30-8880-2b99d97b4dee` | `besluit:heeftBesluitenlijst` |
 | Agenda | `.../BesluitDocumentType/13fefad6-a9d6-4025-83b5-e4cbee3a8965` | `besluit:heeftAgenda` |
 
+## What gets validated, and when
+
+Besides the debug endpoint below, the service validates resources on its own:
+
+- **On a cron** (`VALIDATION_CRON`), it validates every resource that has a
+  `prov:wasDerivedFrom`, a known document type or a known relation, and no
+  report in the reports graph yet. It handles at most `VALIDATION_BATCH_SIZE`
+  resources per run.
+- **On a delta** (`POST /delta`), it runs the same batch immediately. The
+  delta message itself is ignored: it looks for every resource without a
+  report, not just the ones in the delta.
+
+The batch query looks for resources with `prov:wasDerivedFrom` and a known
+type or relation that lack a report. Resources without `prov:wasDerivedFrom`
+are not included: there is nothing to fetch for them. Every listed resource
+therefore has a known type; a listed resource without one is a bug in the
+listing and fails that resource's validation with an error, rather than being
+silently skipped.
+
+Only one run happens at a time:
+
+- A cron tick that fires during a run is skipped; the next tick will pick up
+  what the current run did not reach.
+- A delta that arrives during a run schedules one more run after it; deltas
+  during that queued run coalesce into it.
+
+> **Warning: the cron and delta runs validate each resource once, and never again.**
+>
+> Nothing is ever deleted or replaced. The batch query structurally cannot see
+> a resource that already has a report, so a resource is validated by the cron
+> and delta runs exactly once. As a result, a new publication for an already
+> validated resource is never picked up automatically; re-validating it (for
+> example by calling the debug `/validate` endpoint) works, but leaves two
+> reports for the same resource.
+>
+> A fetch failure also freezes that resource for the cron and delta runs: its
+> fetch-failure report counts as its report. The fetch retries
+> (`FETCH_MAX_ATTEMPTS`) only run within that single attempt. A publication
+> that is temporarily unreachable, or not published yet when the resource is
+> first seen, is not retried by a later run, because the cron and delta runs
+> never revisit a resource that has a report. Such a publication keeps its
+> fetch-failure report until its report is deleted, after which the next run
+> (or a `/validate` call) fetches it again.
+
+> **Warning: resources without a known type are never validated, and a changed type is never re-checked.**
+>
+> The batch only includes resources that already have a known document type or
+> a known incoming relation; resources with only a `prov:wasDerivedFrom` are
+> excluded, because they cannot be checked against a shape and a report without
+> a type would leave them stuck forever. Such a resource gets no report and is
+> not an error: once its type arrives, a later run picks it up.
+>
+> If a resource is validated while it had a type that later changes (for
+> example, the parent zitting's relation changes from `besluit:heeftNotulen` to
+> `besluit:heeftAgenda`), it is not revisited: its report still reflects the old
+> shape. It needs its report deleted and a fresh `/validate` to be checked
+> against the new one.
+>
+> The batch query excludes untyped resources, so they are never validated.
+> Should one reach the batch anyway, its validation fails with an error rather
+> than being skipped silently.
+
+### Fetch errors
+
+Fetching the publication is attempted up to `FETCH_MAX_ATTEMPTS` times, with
+`FETCH_RETRY_INTERVAL_MS` between attempts. When every attempt fails, the
+service still writes a report, stating the fetch failed: it is a
+`sh:ValidationReport` with `sh:conforms false` and `ext:fetchFailed true`,
+whose `ext:libDecisionValidationJSON` holds `{ res, errors }` with the error as
+the only entry (no publication was parsed, so there is no `res.shaclReport`).
+It is stored like any other report, so since the resource now has a report, it
+is not picked up again.
+
+Any other error (validation itself, storing the report) is logged and leaves
+the resource without a report, so a later run tries again.
+
+### Configuration
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `VALIDATION_CRON` | `*/5 * * * *` | When to validate a batch of resources without a report. |
+| `VALIDATION_BATCH_SIZE` | `100` | Maximum resources per run, and how many are processed at the same time. |
+| `FETCH_MAX_ATTEMPTS` | `3` | Fetch attempts per publication before a fetch-failure report is written. |
+| `FETCH_RETRY_INTERVAL_MS` | `10000` | Wait between two fetch attempts. |
+| `REPORTS_GRAPH` | `http://mu.semte.ch/graphs/validation-reports` | Graph the reports are read from and written to. |
+
+The integer variables must be integers; `FETCH_MAX_ATTEMPTS` must be at least
+1 and `VALIDATION_BATCH_SIZE` at least 1. The service refuses to start
+otherwise.
+
 ## Endpoints
 
 ### `GET /status`
@@ -38,7 +128,11 @@ Responses:
 - `400` when `uri` is missing.
 - `404` when the resource is not ours to validate: it does not exist, or it has no `prov:wasDerivedFrom`. A missing `prov:wasDerivedFrom` is treated as nonexistent.
 - `422` when the resource has a `prov:wasDerivedFrom` but no known document type and no incoming relation.
-- `500` when fetching or validating the publication fails, or when the report cannot be stored. Nothing is returned as `200` unless its report was written.
+- `500` when fetching (after the retries), validating the publication or storing the report fails. Nothing is returned as `200` unless its report was written.
+
+This endpoint is for debugging: like a cron run it appends a report each time
+it is called, so it does not replace an existing one. A publication that could
+not be fetched fails the request rather than storing a fetch-failure report.
 
 Example:
 
@@ -62,6 +156,8 @@ Every successful validation writes one resource to the reports graph:
 
 - `dct:subject` is the `uri` that was passed to `/validate`.
 - `sh:conforms` is `true` when the flattened `errors` list is empty.
+- `ext:fetchFailed true` marks a report written because the publication could
+  not be fetched. It is left out of a report of a real validation.
 - `ext:libDecisionValidationJSON` holds the same `{ res, errors }` object the
   endpoint returns. The report's `res.shaclReport` is an RDF dataset, so it is
   stored as its Turtle serialisation rather than the dataset's internal JSON
@@ -87,8 +183,12 @@ npm run test:types   # typecheck the tests (the build tsconfig excludes them)
 - `test/validation.test.ts`: flattening of a `ValidatedPublication` into the frontend's `errors` list.
 - `test/blueprints.test.ts`: the real library resolves each document type to a shape.
 - `test/reports.test.ts`: the `ext:reportJson` serialisation (SHACL dataset as Turtle, ASCII escaping) and the graph/prefixes of the stored report.
+- `test/batch-query.test.ts`: which resources the cron picks up (known type/relation, no report in the reports graph, limit).
+- `test/batch.test.ts`: the batch itself: validates one resource at a time, writes a fetch-failure report, fails a resource listed without a document type, leaves a resource without a report when validation fails, keeps going after a failure.
+- `test/fetch-retry.test.ts`: at most `maxAttempts` fetches, an interval between attempts, the last error rethrown.
+- `test/scheduler.test.ts`: one run at a time, cron ticks skipped, deltas queued and coalesced.
 
-Test support lives in `test/`: `mu-stub.ts` (replaces the `mu` module) and `store.ts` (answers SPARQL over a dataset).
+Test support lives in `test/`: `mu-stub.ts` (replaces the `mu` module) and `store.ts` (answers SPARQL over datasets, with named graphs for the reports).
 
 ## Dependency overrides
 
