@@ -4,12 +4,12 @@ import {
   getExampleOfDocumentType,
   validatePublication,
 } from '@lblod/lib-decision-validation';
-import {
-  MaturityLevel,
-  type ValidatedPublication,
-  type ValidatedProperty,
-  type specificMaturityLevelReport,
-} from '@lblod/lib-decision-validation/dist/types';
+import type {
+  ValidatedPublication,
+  ValidatedProperty,
+  specificMaturityLevelReport,
+} from '@lblod/lib-decision-validation/dist/types/index.js';
+import { MaturityLevel } from '@lblod/lib-decision-validation/dist/types/index.js';
 import type { Bindings } from '@comunica/types';
 import type { DocumentType } from './resource';
 

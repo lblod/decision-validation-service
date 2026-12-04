@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import rdf from 'rdf-ext';
-import { MaturityLevel } from '@lblod/lib-decision-validation/dist/types';
+import { MaturityLevel } from '@lblod/lib-decision-validation/dist/types/index.js';
 import type { ValidationReport } from '../lib/validation';
 
 /*
