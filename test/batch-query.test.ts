@@ -8,8 +8,11 @@ vi.mock('@lblod/mu-auth-sudo', () => ({
   querySudo: (q: string) => queryHandler.current(q),
 }));
 
-const { findReportForSource, getUnvalidatedResources } =
-  await import('../lib/resource');
+const {
+  findReportForSource,
+  getUnvalidatedResources,
+  getUnvalidatedResourcesBySubjects,
+} = await import('../lib/resource');
 import { SERVICE_URI } from '../lib/env';
 
 const NS = 'https://data.vlaanderen.be/id/concept/BesluitDocumentType/';
@@ -148,6 +151,89 @@ describe('getUnvalidatedResources', () => {
   test('honours the limit', async () => {
     useStore();
     expect(await getUnvalidatedResources(REPORTS_GRAPH, 2)).toHaveLength(2);
+  });
+
+  describe('ordering', () => {
+    // Newest first: by the document's dct:created, or its zitting's
+    // besluit:geplandeStart when reached through a relation.
+    const datedTtl = `
+@prefix besluit: <http://data.vlaanderen.be/ns/besluit#> .
+@prefix dct: <http://purl.org/dc/terms/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<http://example.org/old> a <${AGENDA}> ;
+  prov:wasDerivedFrom <http://example.org/1.html> ;
+  dct:created "2024-01-01T10:00:00Z"^^xsd:dateTime .
+
+<http://example.org/new> a <${AGENDA}> ;
+  prov:wasDerivedFrom <http://example.org/2.html> ;
+  dct:created "2025-06-01T10:00:00Z"^^xsd:dateTime .
+
+<http://example.org/middle> a <${AGENDA}> ;
+  prov:wasDerivedFrom <http://example.org/3.html> ;
+  dct:created "2024-09-01T10:00:00Z"^^xsd:dateTime .
+
+<http://example.org/by-zitting> prov:wasDerivedFrom <http://example.org/4.html> .
+<http://example.org/zitting> besluit:heeftNotulen <http://example.org/by-zitting> ;
+  besluit:geplandeStart "2025-01-01T10:00:00Z"^^xsd:dateTime .
+
+<http://example.org/undated> a <${AGENDA}> ;
+  prov:wasDerivedFrom <http://example.org/5.html> .
+`;
+
+    function useDatedStore() {
+      queryHandler.current = runOnStore(
+        rdf.dataset(new Parser().parse(datedTtl)),
+      );
+    }
+
+    test('returns the newest resources first', async () => {
+      useDatedStore();
+      const resources = await getUnvalidatedResources(REPORTS_GRAPH, 100);
+
+      expect(resources.map((r) => r.uri)).toEqual([
+        'http://example.org/new',
+        'http://example.org/by-zitting',
+        'http://example.org/middle',
+        'http://example.org/old',
+        'http://example.org/undated',
+      ]);
+    });
+
+    test('puts resources without a date after the dated ones', async () => {
+      useDatedStore();
+      const resources = await getUnvalidatedResources(REPORTS_GRAPH, 100);
+
+      expect(resources.at(-1)?.uri).toBe('http://example.org/undated');
+    });
+
+    test('keeps the newest resources when the limit cuts the list', async () => {
+      useDatedStore();
+      const resources = await getUnvalidatedResources(REPORTS_GRAPH, 2);
+
+      // Two rows each: the limit counts rows, so this is at most two
+      // resources, but they must be the newest ones.
+      expect(resources.map((r) => r.uri)).toEqual([
+        'http://example.org/new',
+        'http://example.org/by-zitting',
+      ]);
+    });
+
+    test('the delta subjects listing keeps the order it was given', async () => {
+      useDatedStore();
+      const resources = await getUnvalidatedResourcesBySubjects(
+        ['http://example.org/old', 'http://example.org/new'],
+        REPORTS_GRAPH,
+      );
+
+      // The delta check is deliberately not sorted: the delta's own order
+      // decides.
+      expect(resources.map((r) => r.uri)).toEqual([
+        'http://example.org/old',
+        'http://example.org/new',
+      ]);
+    });
   });
 
   test('reads reports from the requested graph only', async () => {

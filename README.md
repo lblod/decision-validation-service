@@ -26,7 +26,10 @@ Besides the debug endpoint below, the service validates resources on its own:
 - **On a cron** (`VALIDATION_CRON`), it validates every resource that has a
   `prov:wasDerivedFrom`, a known document type or a known relation, and no
   report in the reports graph yet. It handles at most `VALIDATION_BATCH_SIZE`
-  resources per run.
+  resources per run, newest first: the batch is ordered by the document's
+  `dct:created` or, for a resource found through a relation, its zitting's
+  `besluit:geplandeStart`. Resources without a date come after all dated ones,
+  so the limit drops them first.
 - **On a delta** (`POST /delta`), it records the subjects the delta inserted
   or deleted in a set, then runs. Every run first checks the subjects waiting
   in that set (see [Delta subjects](#delta-subjects)) and then runs the normal
@@ -364,7 +367,7 @@ npm run test:types   # typecheck the tests (the build tsconfig excludes them)
 - `test/validation.test.ts`: flattening of a `ValidatedPublication` into the frontend's `errors` list.
 - `test/blueprints.test.ts`: the real library resolves each document type to a shape.
 - `test/reports.test.ts`: the `ext:reportJson` serialisation (SHACL dataset as Turtle, ASCII escaping), the graph/prefixes of the stored report, the source it records, and the pointer written for a reused report.
-- `test/batch-query.test.ts`: which resources the cron picks up (known type/relation, no report from this service in the reports graph, limit, reports from another service ignored, a report of the same source offered for reuse including a fetch-failure one, a pointer report not offered).
+- `test/batch-query.test.ts`: which resources the cron picks up (known type/relation, no report from this service in the reports graph, limit, reports from another service ignored, a report of the same source offered for reuse including a fetch-failure one, a pointer report not offered) and in which order (newest `dct:created`/`geplandeStart` first, undated last, the newest kept under the limit, the delta listing left in its own order).
 - `test/delta-subjects-query.test.ts`: the same query limited to a list of subjects (only listed subjects, its subjects in one `VALUES` clause, unknown subjects and subjects with a report left out, a report of the same source offered for reuse).
 - `test/batch.test.ts`: the batch itself: validates one resource at a time, writes a fetch-failure report, fails a resource listed without a document type, leaves a resource without a report when validation fails, keeps going after a failure, writes a pointer report instead of validating when the source was already validated, and reuses a report generated earlier in the same batch (reading it back from the store). Also the delta check: nothing without subjects, only the subjects that need a report, no failing of a subject without a type, and the subjects looked up `SUBJECT_LOOKUP_BATCH_SIZE` at a time.
 - `test/delta.test.ts`: reading a delta message: the subjects of the inserts and deletes, deduplicated, predicates, objects and blank nodes left out, the expanded `@id` form, a body that is not a change list.

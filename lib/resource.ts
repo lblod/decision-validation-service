@@ -93,6 +93,8 @@ type BatchRow = {
   existingReport: Binding;
   existingConforms: Binding;
   existingFetchFailed: Binding;
+  // The resource's date, for ordering the batch; absent when it has none.
+  created: Binding;
 };
 
 /* The document type a resource's rdf:type or incoming relation points at.
@@ -220,6 +222,11 @@ function reusableReportOf(row: BatchRow): ReusableReport {
    same prov:wasDerivedFrom, so the batch can reuse that result instead of
    fetching and validating the publication again. Any such report counts,
    including a fetch-failure one.
+   The result is ordered newest date first, where the date is the document's
+   dct:created or, for a resource found through a relation, its zitting's
+   besluit:geplandeStart. Resources without a date come after all dated ones;
+   the limit therefore drops the undated ones first. The date is not returned:
+   it only orders the batch.
    param:
    - reportsGraph: the graph to look for existing reports in
    - limit: the maximum number of resources to return
@@ -241,15 +248,17 @@ export async function getUnvalidatedResources(
 
   const result = await query(`
     SELECT DISTINCT ?resource ?type ?relation ?derivedFrom ?existingReport
-                    ?existingConforms ?existingFetchFailed
+                    ?existingConforms ?existingFetchFailed ?created
     WHERE {
       ?resource <http://www.w3.org/ns/prov#wasDerivedFrom> ?derivedFrom .
       {
         ?resource a ?type .
         VALUES ?type { ${valueTypes} }
+        OPTIONAL { ?resource <http://purl.org/dc/terms/created> ?created }
       } UNION {
         ?x ?relation ?resource .
         VALUES ?relation { ${valueRelations} }
+        OPTIONAL { ?x <http://data.vlaanderen.be/ns/besluit#geplandeStart> ?created }
       }
       FILTER NOT EXISTS {
         GRAPH ${sparqlEscapeUri(reportsGraph)} {
@@ -275,6 +284,9 @@ export async function getUnvalidatedResources(
         }
       }
     }
+    # Newest first. Unbound values sort lowest, so a resource without a date
+    # ends up after all dated ones under DESC, which is what we want.
+    ORDER BY DESC(?created)
     LIMIT ${Number(limit)}
   `);
 
