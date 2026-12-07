@@ -35,3 +35,9 @@ export const SERVICE_URI =
 // Whether to run a batch once on start, in addition to the cron. Useful to
 // catch up immediately after a deploy instead of waiting for the next tick.
 export const RUN_ON_START = process.env.RUN_ON_START === 'true';
+
+// Whether the /validate endpoint stores the report it returns. Off by
+// default: the endpoint is for debugging and the cron/delta runs write the
+// reports. A stored report counts as "already validated", so enable this only
+// when seeding reports on purpose.
+export const STORE_ON_VALIDATE = process.env.STORE_ON_VALIDATE === 'true';

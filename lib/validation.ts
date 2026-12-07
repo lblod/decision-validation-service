@@ -2,11 +2,13 @@ import {
   fetchDocument,
   getBlueprintOfDocumentType,
   getExampleOfDocumentType,
+  serializeRdfDataset,
   validatePublication,
 } from '@lblod/lib-decision-validation';
 import type {
   ValidatedPublication,
   ValidatedProperty,
+  ValidatedSubject,
   specificMaturityLevelReport,
 } from '@lblod/lib-decision-validation/dist/types/index.js';
 import { MaturityLevel } from '@lblod/lib-decision-validation/dist/types/index.js';
@@ -25,9 +27,10 @@ export type ValidationError = {
 };
 
 // The report the frontend consumes: the raw ValidatedPublication plus the
-// flattened errors derived from it (mirrors frontend-validation-tool).
+// flattened errors derived from it (mirrors frontend-validation-tool). The
+// SHACL report is only present when asked for, and then as Turtle text.
 export type ValidationReport = {
-  res: ValidatedPublication;
+  res: Omit<ValidatedPublication, 'shaclReport'> & { shaclReport?: string };
   errors: ValidationError[];
 };
 
@@ -37,18 +40,66 @@ const DOCUMENT_CLASS_URI = 'http://xmlns.com/foaf/0.1/Document';
    param:
    - document: the RDFa publication, parsed into Comunica bindings
    - documentType: the type whose shape to validate against
+   - options.includeShapes: also return the SHACL report, as Turtle
+   - options.includeExamples: keep the per-property example HTML
    returns:
    - the same { res, errors } object the frontend builds
 */
 export async function validateDocumentType(
   document: Bindings[],
   documentType: DocumentType,
+  options: { includeShapes?: boolean; includeExamples?: boolean } = {},
 ): Promise<ValidationReport> {
   const blueprint = await getBlueprintOfDocumentType(documentType);
   const example = getExampleOfDocumentType(documentType);
-  const res = await validatePublication(document, blueprint, example);
+  const validated = await validatePublication(
+    document,
+    blueprint,
+    example,
+    undefined,
+    {
+      includeRdfReport: options.includeShapes,
+    },
+  );
+  const res = options.includeExamples ? validated : withoutExamples(validated);
+  const { shaclReport, ...withoutShapes } = res;
+  // res.send cannot serialise an rdf-ext dataset: it would emit the dataset's
+  // internal indexes. Return its Turtle form instead when requested.
+  const result = shaclReport
+    ? { ...withoutShapes, shaclReport: await serializeRdfDataset(shaclReport) }
+    : withoutShapes;
   const errors = buildErrors(res);
-  return { res, errors };
+  return { res: result, errors };
+}
+
+/* Removes the example HTML from every property of every subject, recursing
+   into nested subjects. The library attaches an example to each property, so
+   they make up most of a report's size but only serve as a UI hint.
+   param:
+   - publication: a ValidatedPublication
+   returns:
+   - the publication without any property's example
+*/
+function withoutExamples(
+  publication: ValidatedPublication,
+): ValidatedPublication {
+  const classes = publication.classes.map((collection) => ({
+    ...collection,
+    objects: collection.objects.map(withoutSubjectExamples),
+  }));
+  return { ...publication, classes };
+}
+
+function withoutSubjectExamples(subject: ValidatedSubject): ValidatedSubject {
+  const properties = subject.properties.map((property) => {
+    const { example: _example, ...rest } = property;
+    if (!Array.isArray(rest.value) || typeof rest.value[0] !== 'object') {
+      return rest;
+    }
+    const nested = rest.value as ValidatedSubject[];
+    return { ...rest, value: nested.map(withoutSubjectExamples) };
+  });
+  return { ...subject, properties };
 }
 
 /* Downloads and parses a publication's RDFa.

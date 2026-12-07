@@ -1,5 +1,4 @@
 import { describe, expect, test, vi } from 'vitest';
-import rdf from 'rdf-ext';
 import { MaturityLevel } from '@lblod/lib-decision-validation/dist/types/index.js';
 import type { ValidationReport } from '../lib/validation';
 
@@ -20,19 +19,11 @@ const SHACL = 'http://www.w3.org/ns/shacl#';
 const XSD_BOOLEAN = 'http://www.w3.org/2001/XMLSchema#boolean';
 const SUBJECT = 'https://example.org/zittingen/1/notulen';
 
-function reportWithDataset(): ValidationReport {
-  const dataset = rdf.dataset([
-    rdf.quad(
-      rdf.namedNode('http://example.org/report'),
-      rdf.namedNode(`${SHACL}conforms`),
-      rdf.literal('false', rdf.namedNode(XSD_BOOLEAN)),
-    ),
-  ]);
+function report(): ValidationReport {
   return {
     res: {
       classes: [],
       maturity: MaturityLevel.Niveau0,
-      shaclReport: dataset,
     },
     errors: [
       { url: '#validationBlock-1', path: 'Document > titel', messages: ['x'] },
@@ -41,29 +32,21 @@ function reportWithDataset(): ValidationReport {
 }
 
 describe('reportToJson', () => {
-  test('serialises the SHACL dataset as Turtle and keeps the rest JSON', async () => {
-    const report = reportWithDataset();
-    const parsed = JSON.parse(await reportToJson(report));
+  test('serialises the report as JSON', async () => {
+    const source = report();
+    const parsed = JSON.parse(await reportToJson(source));
 
-    // The dataset's internal indexes must not leak into the JSON.
-    expect(parsed.res.shaclReport).toContain(
-      '<http://www.w3.org/ns/shacl#conforms> false',
-    );
-    expect(parsed.errors).toEqual(report.errors);
+    expect(parsed.errors).toEqual(source.errors);
     expect(parsed.res.classes).toEqual([]);
     expect(parsed.res.maturity).toBe('Niveau 0');
   });
 
-  test('leaves the report as JSON when there is no SHACL dataset', async () => {
-    const report: ValidationReport = {
-      res: { classes: [], maturity: MaturityLevel.Niveau0 },
-      errors: [],
-    };
-    const parsed = JSON.parse(await reportToJson(report));
-    expect(parsed.res).toEqual({
-      classes: [],
-      maturity: MaturityLevel.Niveau0,
-    });
+  test('never stores the SHACL report', async () => {
+    const source = report();
+    source.res.shaclReport =
+      '<http://example.org/s> <http://example.org/p> "o" .';
+    const parsed = JSON.parse(await reportToJson(source));
+    expect(parsed.res).not.toHaveProperty('shaclReport');
   });
 });
 
@@ -72,7 +55,7 @@ describe('storeReport', () => {
     updateSudo.mockClear();
     const created = new Date('2026-12-04T10:20:30.000Z');
 
-    const stored = await storeReport(reportWithDataset(), {
+    const stored = await storeReport(report(), {
       subject: SUBJECT,
       conforms: false,
       created,
@@ -111,7 +94,7 @@ describe('storeReport', () => {
 
   test('honours a configured graph', async () => {
     updateSudo.mockClear();
-    await storeReport(reportWithDataset(), {
+    await storeReport(report(), {
       subject: SUBJECT,
       conforms: true,
       graph: 'http://example.org/reports',
@@ -123,7 +106,7 @@ describe('storeReport', () => {
 
   test('marks a fetch failure with ext:fetchFailed', async () => {
     updateSudo.mockClear();
-    await storeReport(reportWithDataset(), {
+    await storeReport(report(), {
       subject: SUBJECT,
       conforms: false,
       fetchFailed: true,
@@ -136,7 +119,7 @@ describe('storeReport', () => {
 
   test('leaves ext:fetchFailed out of a real validation report', async () => {
     updateSudo.mockClear();
-    await storeReport(reportWithDataset(), {
+    await storeReport(report(), {
       subject: SUBJECT,
       conforms: true,
     });

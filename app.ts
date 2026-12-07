@@ -6,6 +6,7 @@ import {
   FETCH_MAX_ATTEMPTS,
   FETCH_RETRY_INTERVAL_MS,
   RUN_ON_START,
+  STORE_ON_VALIDATE,
   VALIDATION_BATCH_SIZE,
   VALIDATION_CRON,
 } from './lib/env';
@@ -43,12 +44,16 @@ app.get('/status', function (req, res) {
   });
 });
 
-/* Validates the publication a resource was derived from.
+/* Validates the publication a resource was derived from. This is a debug
+   endpoint: it returns the report and, unless STORE_ON_VALIDATE is set, does
+   not store it.
    The resource's type (or, if it has no known type, the relation pointing to
    it) decides which shape it is validated against. The publication is fetched
    from the resource's prov:wasDerivedFrom URL.
    Query parameters:
    - uri: the resource to validate
+   - includeShapes: also return the SHACL report (as a Turtle string)
+   - includeExamples: keep the per-property example HTML
 */
 app.get('/validate', async function (req, res, next) {
   const uri = req.query.uri;
@@ -76,15 +81,21 @@ app.get('/validate', async function (req, res, next) {
       maxAttempts: FETCH_MAX_ATTEMPTS,
       intervalMs: FETCH_RETRY_INTERVAL_MS,
     });
-    const report = await validateDocumentType(document, info.type);
-
-    // Side effect only: the response stays { res, errors }. A report is stored
-    // for every validation; a failure here fails the request rather than
-    // returning a report that was never persisted.
-    await storeReport(report, {
-      subject: uri,
-      conforms: report.errors.length === 0,
+    const report = await validateDocumentType(document, info.type, {
+      includeShapes: req.query.includeShapes === 'true',
+      includeExamples: req.query.includeExamples === 'true',
     });
+
+    // Off by default: the report is only returned. With STORE_ON_VALIDATE the
+    // report is also written, which counts as "already validated" for the
+    // cron. The stored report never includes the SHACL report or the examples,
+    // whatever was requested in the query.
+    if (STORE_ON_VALIDATE) {
+      await storeReport(report, {
+        subject: uri,
+        conforms: report.errors.length === 0,
+      });
+    }
 
     return res.send(report);
   } catch (e) {

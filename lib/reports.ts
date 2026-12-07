@@ -1,5 +1,4 @@
 import { updateSudo } from '@lblod/mu-auth-sudo';
-import { serializeRdfDataset } from '@lblod/lib-decision-validation';
 import {
   sparqlEscapeBool,
   sparqlEscapeDateTime,
@@ -17,20 +16,17 @@ export const REPORTS_GRAPH =
 const REPORT_BASE_URI = 'http://data.lblod.info/id/reports/';
 
 /* Serialises the report to JSON for the ext:libDecisionValidationJSON literal.
-   The report's shaclReport is an rdf-ext dataset, whose own JSON form is the
-   dataset's internal indexes rather than its quads, so it is replaced by the
-   library's Turtle serialisation. Everything else is already plain JSON.
+   Stored reports never carry the SHACL report (it is only returned by the
+   debug endpoint, when asked for), so it is dropped here to keep the JSON
+   small even if one is passed in.
    param:
-   - report: the { res, errors } report returned by the endpoint
+   - report: the { res, errors } report
    returns:
-   - the report as JSON, with res.shaclReport as a Turtle string
+   - the report as JSON, without res.shaclReport
 */
-export async function reportToJson(report: ValidationReport): Promise<string> {
-  const { shaclReport, ...res } = report.res;
-  const serialized = shaclReport
-    ? { ...res, shaclReport: await serializeRdfDataset(shaclReport) }
-    : res;
-  return JSON.stringify({ res: serialized, errors: report.errors });
+export function reportToJson(report: ValidationReport): string {
+  const { shaclReport: _shaclReport, ...res } = report.res;
+  return JSON.stringify({ res, errors: report.errors });
 }
 
 export type StoredReport = {

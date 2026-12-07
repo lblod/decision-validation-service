@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
+import rdf from 'rdf-ext';
 
 /*
  * validateDocumentType wraps the shape lookup + the library's validatePublication
@@ -8,10 +9,31 @@ import { describe, expect, test, vi } from 'vitest';
  */
 const validatePublication = vi.fn();
 
+// Mirrors the library's serializeRdfDataset closely enough for the tests: the
+// report's SHACL dataset turned into Turtle text.
+const serializeRdfDataset = vi.fn(
+  async (dataset: Iterable<import('n3').Quad>) => {
+    const { Writer } = await import('n3');
+    const writer = new Writer({ format: 'text/turtle' });
+    writer.addQuads(Array.from(dataset));
+    return new Promise<string>((resolve, reject) => {
+      writer.end((error: unknown, result: string) => {
+        if (error) {
+          reject(error);
+        } else {
+          resolve(result);
+        }
+      });
+    });
+  },
+);
+
 vi.mock('@lblod/lib-decision-validation', () => ({
   fetchDocument: vi.fn(),
   getBlueprintOfDocumentType: vi.fn(async () => []),
   getExampleOfDocumentType: vi.fn(() => []),
+  serializeRdfDataset: (dataset: Iterable<import('n3').Quad>) =>
+    serializeRdfDataset(dataset),
   validatePublication: (...args: unknown[]) => validatePublication(...args),
 }));
 
@@ -245,8 +267,99 @@ describe('validateDocumentType', () => {
   test('returns both the raw res and the errors list', async () => {
     const res = { classes: [], maturity: 'Niveau 0' };
     validatePublication.mockResolvedValue(res);
-    const report = await validateDocumentType([], 'Agenda');
-    expect(report.res).toBe(res);
+    const report = await validateDocumentType([], 'Agenda', {
+      includeExamples: true,
+    });
+    expect(report.res.classes).toBe(res.classes);
     expect(Array.isArray(report.errors)).toBe(true);
+  });
+
+  test('returns the SHACL report as Turtle when shapes are requested', async () => {
+    const dataset = rdf.dataset([
+      rdf.quad(
+        rdf.namedNode('http://example.org/report'),
+        rdf.namedNode('http://www.w3.org/ns/shacl#conforms'),
+        rdf.literal('false'),
+      ),
+    ]);
+    validatePublication.mockResolvedValue({
+      classes: [],
+      maturity: 'Niveau 0',
+      shaclReport: dataset,
+    });
+
+    const { res } = await validateDocumentType([], 'Agenda', {
+      includeShapes: true,
+    });
+    // Not the dataset's internal JSON form.
+    expect(res.shaclReport).toContain('<http://www.w3.org/ns/shacl#conforms>');
+    expect(res.shaclReport).toContain('false');
+  });
+
+  test('asks the library for the SHACL report only when requested', async () => {
+    validatePublication.mockResolvedValue({
+      classes: [],
+      maturity: 'Niveau 0',
+    });
+
+    await validateDocumentType([], 'Agenda');
+    // Not requested: the library must not build the SHACL dataset.
+    const defaultOptions = validatePublication.mock.lastCall?.[4];
+    expect(defaultOptions?.includeRdfReport).toBeFalsy();
+
+    await validateDocumentType([], 'Agenda', { includeShapes: true });
+    const shapeOptions = validatePublication.mock.lastCall?.[4];
+    expect(shapeOptions?.includeRdfReport).toBe(true);
+  });
+
+  test('drops the property examples by default', async () => {
+    validatePublication.mockResolvedValue({
+      classes: [
+        documentCollection([
+          object('http://example.org/doc', [
+            property({ name: 'title', example: '<p>Title</p>' }),
+            property({
+              name: 'agendapunt',
+              value: [
+                {
+                  ...object('http://example.org/agendapunt', [
+                    property({ name: 'title', example: '<p>Nested</p>' }),
+                  ]),
+                },
+              ],
+            }),
+          ]),
+        ]),
+      ],
+      maturity: 'Niveau 0',
+    });
+
+    const { res } = await validateDocumentType([], 'Agenda');
+    const [object0] = res.classes[0].objects;
+    expect(object0.properties[0]).not.toHaveProperty('example');
+    const [nested] = object0.properties[1].value as any[];
+    expect(nested.properties[0]).not.toHaveProperty('example');
+    expect(nested.properties[0].name).toBe('title');
+  });
+
+  test('keeps the property examples when requested', async () => {
+    validatePublication.mockResolvedValue({
+      classes: [
+        documentCollection([
+          object('http://example.org/doc', [
+            property({ name: 'title', example: '<p>Title</p>' }),
+          ]),
+        ]),
+      ],
+      maturity: 'Niveau 0',
+    });
+
+    const { res } = await validateDocumentType([], 'Agenda', {
+      includeExamples: true,
+    });
+    expect(res.classes[0].objects[0].properties[0]).toHaveProperty(
+      'example',
+      '<p>Title</p>',
+    );
   });
 });

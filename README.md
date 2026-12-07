@@ -13,11 +13,11 @@ Given a resource URI, the service:
 
 Type inference:
 
-| Type | `rdf:type` | Relation |
-|------|-----------|----------|
-| Notulen | `.../BesluitDocumentType/8e791b27-7600-4577-b24e-c7c29e0eb773` | `besluit:heeftNotulen` |
+| Type           | `rdf:type`                                                     | Relation                      |
+| -------------- | -------------------------------------------------------------- | ----------------------------- |
+| Notulen        | `.../BesluitDocumentType/8e791b27-7600-4577-b24e-c7c29e0eb773` | `besluit:heeftNotulen`        |
 | Besluitenlijst | `.../BesluitDocumentType/3fa67785-ffdc-4b30-8880-2b99d97b4dee` | `besluit:heeftBesluitenlijst` |
-| Agenda | `.../BesluitDocumentType/13fefad6-a9d6-4025-83b5-e4cbee3a8965` | `besluit:heeftAgenda` |
+| Agenda         | `.../BesluitDocumentType/13fefad6-a9d6-4025-83b5-e4cbee3a8965` | `besluit:heeftAgenda`         |
 
 ## What gets validated, and when
 
@@ -56,9 +56,10 @@ Only one run happens at a time:
 > Nothing is ever deleted or replaced. The batch query structurally cannot see
 > a resource that already has a report, so a resource is validated by the cron
 > and delta runs exactly once. As a result, a new publication for an already
-> validated resource is never picked up automatically; re-validating it (for
-> example by calling the debug `/validate` endpoint) works, but leaves two
-> reports for the same resource.
+> validated resource is never picked up automatically. By default the debug
+> `/validate` endpoint re-validates without storing, so it does not add a
+> report; with `STORE_ON_VALIDATE=true` it does store one, which freezes the
+> resource just like a cron run.
 >
 > A fetch failure also freezes that resource for the cron and delta runs: its
 > fetch-failure report counts as its report. The fetch retries
@@ -67,7 +68,7 @@ Only one run happens at a time:
 > first seen, is not retried by a later run, because the cron and delta runs
 > never revisit a resource that has a report. Such a publication keeps its
 > fetch-failure report until its report is deleted, after which the next run
-> (or a `/validate` call) fetches it again.
+> fetches it again.
 
 > **Warning: resources without a known type are never validated, and a changed type is never re-checked.**
 >
@@ -80,8 +81,9 @@ Only one run happens at a time:
 > If a resource is validated while it had a type that later changes (for
 > example, the parent zitting's relation changes from `besluit:heeftNotulen` to
 > `besluit:heeftAgenda`), it is not revisited: its report still reflects the old
-> shape. It needs its report deleted and a fresh `/validate` to be checked
-> against the new one.
+> shape. It needs its report deleted so a later run checks it against the new
+> one; `/validate` shows the result under the new type without storing it,
+> unless `STORE_ON_VALIDATE` is set.
 >
 > The batch query excludes untyped resources, so they are never validated.
 > Should one reach the batch anyway, its validation fails with an error rather
@@ -103,16 +105,17 @@ the resource without a report, so a later run tries again.
 
 ### Configuration
 
-| Variable | Default | Meaning |
-|----------|---------|---------|
-| `VALIDATION_CRON` | `*/5 * * * *` | When to validate a batch of resources without a report. |
-| `VALIDATION_BATCH_SIZE` | `100` | Maximum resources per run, and how many are processed at the same time. |
-| `FETCH_MAX_ATTEMPTS` | `3` | Fetch attempts per publication before a fetch-failure report is written. |
-| `FETCH_RETRY_INTERVAL_MS` | `10000` | Wait between two fetch attempts. |
-| `REPORTS_GRAPH` | `http://mu.semte.ch/graphs/validation-reports` | Graph the reports are read from and written to. |
-| `SERVICE_URI` | `http://data.lblod.info/id/services/decision-validation` | Written as `prov:wasGeneratedBy` on every report; only reports with this URI count as "already validated". |
-| `RUN_ON_START` | (unset) | Set to `true` to run one batch immediately on start, in addition to the cron. |
-| `LOG_LEVEL` | (unset) | Set to `debug` to log the progress of every run. Warnings and errors are always logged. |
+| Variable                  | Default                                                  | Meaning                                                                                                                                    |
+| ------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `VALIDATION_CRON`         | `*/5 * * * *`                                            | When to validate a batch of resources without a report.                                                                                    |
+| `VALIDATION_BATCH_SIZE`   | `100`                                                    | Maximum resources per run, and how many are processed at the same time.                                                                    |
+| `FETCH_MAX_ATTEMPTS`      | `3`                                                      | Fetch attempts per publication before a fetch-failure report is written.                                                                   |
+| `FETCH_RETRY_INTERVAL_MS` | `10000`                                                  | Wait between two fetch attempts.                                                                                                           |
+| `REPORTS_GRAPH`           | `http://mu.semte.ch/graphs/validation-reports`           | Graph the reports are read from and written to.                                                                                            |
+| `SERVICE_URI`             | `http://data.lblod.info/id/services/decision-validation` | Written as `prov:wasGeneratedBy` on every report; only reports with this URI count as "already validated".                                 |
+| `RUN_ON_START`            | (unset)                                                  | Set to `true` to run one batch immediately on start, in addition to the cron.                                                              |
+| `STORE_ON_VALIDATE`       | (unset)                                                  | Set to `true` to make the `/validate` endpoint store the report it returns. Off by default; a stored report counts as "already validated". |
+| `LOG_LEVEL`               | (unset)                                                  | Set to `debug` to log the progress of every run. Warnings and errors are always logged.                                                    |
 
 ### Logging
 
@@ -147,28 +150,47 @@ Returns `{ "status": "ok" }`.
 
 ### `GET /validate?uri=<resource-uri>`
 
-Validates the publication the resource was derived from, and stores the
-resulting report in the triplestore (see [Stored reports](#stored-reports)).
+Validates the publication the resource was derived from. It returns the report
+and, by default, does not store it: the cron and delta runs write the reports
+(see [Stored reports](#stored-reports)). With `STORE_ON_VALIDATE=true` the
+endpoint also stores the report, which marks the resource as already validated
+for the cron.
 
 - `uri` (required): the resource to validate, URL-encoded.
+- `includeShapes` (optional): when `true`, the report's `res.shaclReport` is
+  included as the SHACL report's Turtle serialisation. It is left out by
+  default, and never stored.
+- `includeExamples` (optional): when `true`, the report keeps the per-property
+  `example` HTML. It is left out by default because it is large (about 100 KB
+  for a Notulen report) and only serves as a UI hint. It is never stored.
 
 Responses:
 
-- `200` with `{ res, errors }` when the resource has a `prov:wasDerivedFrom` and a known type (or relation). The response shape is unchanged; storing the report is a side effect.
+- `200` with `{ res, errors }` when the resource has a `prov:wasDerivedFrom` and a known type (or relation).
 - `400` when `uri` is missing.
 - `404` when the resource is not ours to validate: it does not exist, or it has no `prov:wasDerivedFrom`. A missing `prov:wasDerivedFrom` is treated as nonexistent.
 - `422` when the resource has a `prov:wasDerivedFrom` but no known document type and no incoming relation.
-- `500` when fetching (after the retries), validating the publication or storing the report fails. Nothing is returned as `200` unless its report was written.
+- `500` when fetching (after the retries), validating the publication or storing the report fails.
 
-This endpoint is for debugging: like a cron run it appends a report each time
-it is called, so it does not replace an existing one. A publication that could
-not be fetched fails the request rather than storing a fetch-failure report.
+Without `STORE_ON_VALIDATE` the endpoint has no side effects, so calling it
+repeatedly is safe. With it, each call appends a report, like a cron run. A
+publication that could not be fetched fails the request in either case.
+
+> [!WARNING]
+> **Warning: with `STORE_ON_VALIDATE=true`, every call writes a new report.**
+>
+> There is no deduplication: calling the endpoint twice for the same resource
+> leaves two reports, and the first one already marks the resource as
+> validated, so the cron never revisits it. Leave the flag off for debugging,
+> and enable it only when deliberately seeding reports; one call per resource
+> is enough.
 
 Example:
 
 ```bash
 curl -G 'http://localhost:8082/validate' \
-  --data-urlencode 'uri=https://lblod.zottegem.be/LBLODWeb/Home/Overzicht/<id>/GetPublication/?filename=Agenda_....html'
+  --data-urlencode 'uri=https://lblod.zottegem.be/LBLODWeb/Home/Overzicht/<id>/GetPublication/?filename=Agenda_....html' \
+  --data-urlencode 'includeShapes=true'
 ```
 
 ## Stored reports
@@ -189,14 +211,15 @@ Every successful validation writes one resource to the reports graph:
   batch looks for: only a report from this service means the resource has
   been validated.
 
-- `dct:subject` is the `uri` that was passed to `/validate`.
+- `dct:subject` is the `uri` that was passed to `/validate`, and the resource
+  the batch validated.
 - `sh:conforms` is `true` when the flattened `errors` list is empty.
 - `ext:fetchFailed true` marks a report written because the publication could
   not be fetched. It is left out of a report of a real validation.
-- `ext:libDecisionValidationJSON` holds the same `{ res, errors }` object the
-  endpoint returns. The report's `res.shaclReport` is an RDF dataset, so it is
-  stored as its Turtle serialisation rather than the dataset's internal JSON
-  form. The JSON is written with `sparqlEscapeString`.
+- `ext:libDecisionValidationJSON` holds the report's `{ res, errors }` object,
+  written with `sparqlEscapeString`. The SHACL report and the per-property
+  `example` HTML are only returned by `/validate` when asked for; a stored
+  report never includes them, so the JSON stays small.
 
 The graph defaults to `http://mu.semte.ch/graphs/validation-reports` and can
 be overridden with the `REPORTS_GRAPH` environment variable. The service's own
