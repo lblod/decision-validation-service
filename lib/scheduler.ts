@@ -7,6 +7,9 @@
 */
 import { debug, error } from './log.js';
 
+/* There is one run at a time, so a delta's subjects are recorded before the
+   run is requested: the set lives in app.ts, which outlives every run, and the
+   queued run picks them up from there. */
 export class ValidationScheduler {
   private running: Promise<void> | null = null;
   private queued = false;

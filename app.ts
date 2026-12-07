@@ -1,5 +1,6 @@
 // see https://github.com/mu-semtech/mu-javascript-template for more info
 
+import bodyParser from 'body-parser';
 import { app, errorHandler } from 'mu';
 import { CronJob } from 'cron';
 import {
@@ -10,7 +11,9 @@ import {
   VALIDATION_BATCH_SIZE,
   VALIDATION_CRON,
 } from './lib/env';
-import { validateBatch } from './lib/batch';
+import { validateBatch, validateDeltaSubjects } from './lib/batch';
+import { readDeltaSubjects } from './lib/delta';
+import { PendingSubjects } from './lib/pending';
 import { storeReport } from './lib/reports';
 import { getResourceInfo } from './lib/resource';
 import { ValidationScheduler } from './lib/scheduler';
@@ -20,7 +23,33 @@ import {
   validateDocumentType,
 } from './lib/validation';
 
-const scheduler = new ValidationScheduler(() => validateBatch());
+// The subjects that arrived in a delta and still have to be checked. A subject
+// stays here until a run has tried it, so a run in progress does not lose the
+// deltas that arrive while it works: its run reads them from here right away,
+// and a queued run (or the next cron) picks up anything left.
+const pending = new PendingSubjects();
+
+/* A run first checks the subjects the deltas named, then validates a normal
+   batch. That order holds whatever asked for the run: a cron tick picks up the
+   subjects of a delta it skipped, so they are never left for a later run. A
+   store failure while reading them puts them back, so the next run tries them
+   again.
+*/
+async function runValidation(): Promise<void> {
+  const subjects = pending.take();
+  try {
+    await validateDeltaSubjects(subjects);
+  } catch (e) {
+    pending.add(subjects);
+    error(
+      'Checking the delta subjects failed:',
+      e instanceof Error ? e.stack : e,
+    );
+  }
+  await validateBatch();
+}
+
+const scheduler = new ValidationScheduler(runValidation);
 
 /* The cron that validates every resource that has no report yet, one batch
    per tick. A tick that fires while a run is in progress is skipped. */
@@ -113,10 +142,19 @@ app.get('/validate', async function (req, res, next) {
   }
 });
 
-/* Triggers a validation run for the deltas that arrived. The delta message
-   itself is ignored: the run looks for every resource without a report.
-   A delta during a run schedules one run after it. */
-app.post('/delta', function (req, res) {
+/* Records the subjects a delta named and triggers a validation run. The run
+   checks those subjects before it looks for every resource without a report.
+   A subject that arrives during a run is added to the set: if that run has not
+   read the set yet, it picks the subject up; otherwise the run queued after it
+   does. */
+app.post('/delta', bodyParser.json({ limit: '50mb' }), function (req, res) {
+  const { inserts, deletes } = readDeltaSubjects(req.body);
+  pending.add(inserts);
+  pending.add(deletes);
+  debug(
+    `delta: ${inserts.length} inserted and ${deletes.length} deleted subject(s), ` +
+      `${pending.size} waiting to be checked`,
+  );
   scheduler.requestFromDelta();
   return res.status(200).send();
 });

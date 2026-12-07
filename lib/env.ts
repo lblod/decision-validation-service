@@ -12,6 +12,15 @@ function readInt(name: string, fallback: number, min: number): number {
 // How many resources the cron validates per tick.
 export const VALIDATION_BATCH_SIZE = readInt('VALIDATION_BATCH_SIZE', 100, 1);
 
+// How many of a delta's subjects are looked up per query. A delta can carry a
+// large set of URIs, and putting all of them in one VALUES clause can make the
+// query too large for the triplestore.
+export const SUBJECT_LOOKUP_BATCH_SIZE = readInt(
+  'SUBJECT_LOOKUP_BATCH_SIZE',
+  20,
+  1,
+);
+
 // How often the cron looks for resources without a report.
 export const VALIDATION_CRON = process.env.VALIDATION_CRON ?? '*/5 * * * *';
 

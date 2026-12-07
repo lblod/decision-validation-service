@@ -27,9 +27,10 @@ Besides the debug endpoint below, the service validates resources on its own:
   `prov:wasDerivedFrom`, a known document type or a known relation, and no
   report in the reports graph yet. It handles at most `VALIDATION_BATCH_SIZE`
   resources per run.
-- **On a delta** (`POST /delta`), it runs the same batch immediately. The
-  delta message itself is ignored: it looks for every resource without a
-  report, not just the ones in the delta.
+- **On a delta** (`POST /delta`), it records the subjects the delta inserted
+  or deleted in a set, then runs. Every run first checks the subjects waiting
+  in that set (see [Delta subjects](#delta-subjects)) and then runs the normal
+  batch immediately.
 - **On start** (`RUN_ON_START=true`), it runs one batch as soon as the service
   starts, instead of waiting for the first cron tick. It goes through the same
   path as a tick, so it never runs alongside a tick that already started.
@@ -43,6 +44,39 @@ the same graph does not exclude a resource. Resources without
 Every listed resource therefore has a known type; a listed resource without
 one is a bug in the listing and fails that resource's validation with an
 error, rather than being silently skipped.
+
+#### Delta subjects
+
+`POST /delta` takes the subject of every triple the message inserts or
+deletes, discarding the predicate and object and skipping blank nodes, and adds
+them to a set. A run first validates the subjects that are waiting in that set,
+before it looks for every resource without a report. The set is emptied at the
+start of the run, so a subject is checked once per arrival.
+
+A delta can carry a large set of URIs, and one `VALUES` clause holding all of
+them can become too large for the triplestore. The set is therefore looked up
+`SUBJECT_LOOKUP_BATCH_SIZE` subjects at a time (20 by default), one query after
+another, and the resources that need a report are collected across the batches
+before they are validated.
+
+A waiting subject is validated only when it is one this service would validate:
+it has a `prov:wasDerivedFrom`, a known type or relation, and no report from
+this service. Anything else in the set — a publication URL, a zitting that
+points at the agenda, a resource whose type has not arrived yet — is silently
+skipped, because a delta names whatever it touched and that is not an error.
+The subjects are fetched and validated one by one, like a batch; a publication
+that already has a report from this service is reused instead of fetched again.
+
+A subject that arrives while a run is in progress is added to the set as well.
+A run takes the whole set before it does any store work, so a delta arriving
+while the run starts is read by that run. If the run is already validating, the
+delta queues a run after it, and that run checks the subject: nothing is
+dropped.
+
+Because every run checks the set first, a cron tick also picks up subjects whose
+delta run was skipped: they are not left for a later batch. If the query reading
+the set fails, its subjects are put back and the next run tries them again.
+Checking the set costs one store query even when it is empty.
 
 #### Reusing a report for the same publication
 
@@ -147,6 +181,7 @@ the resource without a report, so a later run tries again.
 | ------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `VALIDATION_CRON`         | `*/5 * * * *`                                            | When to validate a batch of resources without a report.                                                                                    |
 | `VALIDATION_BATCH_SIZE`   | `100`                                                    | Maximum resources per run, and how many are processed at the same time.                                                                    |
+| `SUBJECT_LOOKUP_BATCH_SIZE` | `20`                                                   | How many of a delta's subjects are looked up per query. Lower it if the triplestore rejects the lookup query as too large.                 |
 | `FETCH_MAX_ATTEMPTS`      | `3`                                                      | Fetch attempts per publication before a fetch-failure report is written.                                                                   |
 | `FETCH_RETRY_INTERVAL_MS` | `10000`                                                  | Wait between two fetch attempts.                                                                                                           |
 | `REPORTS_GRAPH`           | `http://mu.semte.ch/graphs/validation-reports`           | Graph the reports are read from and written to.                                                                                            |
@@ -162,8 +197,10 @@ Warnings and errors are always written; `[debug]` lines only when
 `LOG_LEVEL=debug`. A debug run shows what the service is doing:
 
 ```
-[debug] looking for up to 100 resource(s) without a report
+[debug] delta: 2 inserted and 0 deleted subject(s), 2 waiting to be checked
+[debug] checking 2 subject(s) from the delta first
 [debug] validating 2 resource(s)
+[debug] looking for up to 100 resource(s) without a report
 [debug] [1/2] http://example.org/a
 [debug] fetching http://example.org/a/publication.html (attempt 1/3)
 [debug] stored report http://data.lblod.info/id/reports/<uuid> for http://example.org/a
@@ -192,7 +229,8 @@ seconds with one decimal (`4.5s`).
 
 The scheduler's debug lines name what triggered a run (`cron` or `delta`),
 whether a tick was skipped, and whether a delta queued a run after the
-current one. `LOG_LEVEL` only affects this service's own logging; the
+current one. The delta subjects that are waiting are counted when a delta
+arrives, so a subject that is added to the set can be traced from the log. `LOG_LEVEL` only affects this service's own logging; the
 template's SPARQL logging is configured separately (`LOG_SPARQL_ALL`,
 `LOG_SPARQL_QUERIES`, `LOG_SPARQL_UPDATES`).
 
@@ -233,6 +271,14 @@ Responses:
 Without `STORE_ON_VALIDATE` the endpoint has no side effects, so calling it
 repeatedly is safe. With it, each call appends a report, like a cron run. A
 publication that could not be fetched fails the request in either case.
+
+### `POST /delta`
+
+Receives a delta-notifier message: an array of `{ inserts, deletes }` changes,
+each a list of triples. The subject of every triple is added to the set that a
+run checks before its normal batch (see [Delta subjects](#delta-subjects)), and
+a run is started or queued. It answers `200` regardless of what the subjects
+become: the work happens on the run, whose progress is in the log.
 
 > [!WARNING]
 > **Warning: with `STORE_ON_VALIDATE=true`, every call writes a new report.**
@@ -319,10 +365,13 @@ npm run test:types   # typecheck the tests (the build tsconfig excludes them)
 - `test/blueprints.test.ts`: the real library resolves each document type to a shape.
 - `test/reports.test.ts`: the `ext:reportJson` serialisation (SHACL dataset as Turtle, ASCII escaping), the graph/prefixes of the stored report, the source it records, and the pointer written for a reused report.
 - `test/batch-query.test.ts`: which resources the cron picks up (known type/relation, no report from this service in the reports graph, limit, reports from another service ignored, a report of the same source offered for reuse including a fetch-failure one, a pointer report not offered).
-- `test/batch.test.ts`: the batch itself: validates one resource at a time, writes a fetch-failure report, fails a resource listed without a document type, leaves a resource without a report when validation fails, keeps going after a failure, writes a pointer report instead of validating when the source was already validated, and reuses a report generated earlier in the same batch (reading it back from the store).
+- `test/delta-subjects-query.test.ts`: the same query limited to a list of subjects (only listed subjects, its subjects in one `VALUES` clause, unknown subjects and subjects with a report left out, a report of the same source offered for reuse).
+- `test/batch.test.ts`: the batch itself: validates one resource at a time, writes a fetch-failure report, fails a resource listed without a document type, leaves a resource without a report when validation fails, keeps going after a failure, writes a pointer report instead of validating when the source was already validated, and reuses a report generated earlier in the same batch (reading it back from the store). Also the delta check: nothing without subjects, only the subjects that need a report, no failing of a subject without a type, and the subjects looked up `SUBJECT_LOOKUP_BATCH_SIZE` at a time.
+- `test/delta.test.ts`: reading a delta message: the subjects of the inserts and deletes, deduplicated, predicates, objects and blank nodes left out, the expanded `@id` form, a body that is not a change list.
+- `test/pending.test.ts`: the set of subjects waiting to be checked: every arrival kept, duplicates kept once, taking empties it, a subject arriving during a run waits for the next.
 - `test/fetch-retry.test.ts`: at most `maxAttempts` fetches, an interval between attempts, the last error rethrown.
 - `test/scheduler.test.ts`: one run at a time, cron ticks skipped, deltas queued and coalesced.
-- `test/app-startup.test.ts`: `RUN_ON_START` requests one run on start, and only for the value `true`.
+- `test/app-startup.test.ts`: `RUN_ON_START` requests one run on start, and only for the value `true`; a run checks the delta subjects before the batch, a delta is answered with `200`, a subject arriving during a run is checked by the run after it, and a failed read puts its subjects back.
 
 Test support lives in `test/`: `mu-stub.ts` (replaces the `mu` module) and `store.ts` (answers SPARQL over datasets, with named graphs for the reports).
 

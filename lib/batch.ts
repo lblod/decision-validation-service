@@ -1,10 +1,15 @@
 import {
   FETCH_MAX_ATTEMPTS,
   FETCH_RETRY_INTERVAL_MS,
+  SUBJECT_LOOKUP_BATCH_SIZE,
   VALIDATION_BATCH_SIZE,
 } from './env';
 import { REPORTS_GRAPH, storeReport } from './reports';
-import { findReportForSource, getUnvalidatedResources } from './resource';
+import {
+  findReportForSource,
+  getUnvalidatedResources,
+  getUnvalidatedResourcesBySubjects,
+} from './resource';
 import type { ReusableReport, ResourceInfo } from './resource';
 import {
   buildFetchFailureReport,
@@ -204,9 +209,84 @@ export async function validateBatch(): Promise<void> {
     REPORTS_GRAPH,
     VALIDATION_BATCH_SIZE,
   );
+  await validateResources(resources);
+}
 
+/* Looks up a delta's subjects a batch at a time instead of all at once: a
+   delta can carry a large set of URIs, and one VALUES clause holding all of
+   them can make the query too large for the triplestore. The batches are read
+   one after another, so only one is in the store at a time.
+   param:
+   - subjects: the URIs the delta inserted or deleted
+   - reportsGraph: the graph to look for existing reports in
+   returns:
+   - the resources from every batch that need a report, in listing order
+*/
+async function getUnvalidatedResourcesBySubjectsBatched(
+  subjects: string[],
+  reportsGraph: string,
+): Promise<ResourceToValidate[]> {
+  const resources: ResourceToValidate[] = [];
+  for (
+    let start = 0;
+    start < subjects.length;
+    start += SUBJECT_LOOKUP_BATCH_SIZE
+  ) {
+    const batch = subjects.slice(start, start + SUBJECT_LOOKUP_BATCH_SIZE);
+    debug(
+      `looking up subject(s) ${start + 1}-${start + batch.length} of ${subjects.length}`,
+    );
+    resources.push(
+      ...(await getUnvalidatedResourcesBySubjects(batch, reportsGraph)),
+    );
+  }
+  return resources;
+}
+
+/* Validates the resources a delta named before the normal run looks for every
+   resource without a report. Only the subjects that are ours and have no report
+   from this service are validated; the others need nothing: no
+   prov:wasDerivedFrom, no known type or nothing to do with this service. A
+   subject without a known type is skipped rather than reported as a failure,
+   since a delta names whatever it touched. The normal batch follows in the same
+   run, because the caller runs both.
+   param:
+   - subjects: the URIs the delta inserted or deleted
+*/
+export async function validateDeltaSubjects(subjects: string[]): Promise<void> {
+  if (subjects.length === 0) {
+    return;
+  }
+  debug(`checking ${subjects.length} subject(s) from the delta first`);
+  const resources = await getUnvalidatedResourcesBySubjectsBatched(
+    subjects,
+    REPORTS_GRAPH,
+  );
+
+  // The listing matches on a known type or relation, so a resource without a
+  // type only appears if it was matched on a relation and the tables changed.
+  // Skipping it keeps a delta from failing a resource the normal run would not
+  // report either.
+  const untyped = resources.filter((resource) => !resource.info.type);
+  if (untyped.length > 0) {
+    debug(
+      `skipping ${untyped.length} subject(s) without a known type: ` +
+        untyped.map((resource) => resource.uri).join(', '),
+    );
+  }
+  await validateResources(resources.filter((resource) => resource.info.type));
+}
+
+/* Validates the given resources one after another, logging every outcome.
+   An empty list does nothing.
+   param:
+   - resources: the resources to validate
+*/
+async function validateResources(
+  resources: ResourceToValidate[],
+): Promise<void> {
   if (resources.length === 0) {
-    debug('no resources without a report, nothing to do');
+    debug('no resources to validate, nothing to do');
     return;
   }
   debug(`validating ${resources.length} resource(s)`);

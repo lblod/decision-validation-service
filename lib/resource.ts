@@ -285,6 +285,55 @@ export async function getUnvalidatedResources(
   );
 }
 
+/* Reads the report this service wrote for a publication, if any. The results
+   are keyed by source, so a run can ask for several publications at once.
+   param:
+   - sources: the publications' URLs (prov:wasDerivedFrom), at least one
+   - reportsGraph: the graph to look for reports in
+   returns:
+   - a report per source that has one that can be reused, keyed by source
+*/
+async function queryReportsForSources(
+  sources: string[],
+  reportsGraph: string,
+): Promise<Map<string, ReusableReport>> {
+  const result = await query(`
+    SELECT ?source ?report ?conforms ?fetchFailed
+    WHERE {
+      VALUES ?source { ${sources.map(sparqlEscapeUri).join(' ')} }
+      GRAPH ${sparqlEscapeUri(reportsGraph)} {
+        ?report <http://www.w3.org/ns/prov#wasDerivedFrom> ?source ;
+          a <http://www.w3.org/ns/shacl#ValidationReport> ;
+          <http://www.w3.org/ns/shacl#conforms> ?conforms ;
+          <http://www.w3.org/ns/prov#wasGeneratedBy> ${sparqlEscapeUri(SERVICE_URI)} .
+        # A pointer report holds no result, so only a report that generated
+        # one can be reused.
+        FILTER NOT EXISTS {
+          ?report <http://mu.semte.ch/vocabularies/ext/reusesReport> ?reused .
+        }
+        OPTIONAL {
+          ?report <http://mu.semte.ch/vocabularies/ext/fetchFailed> ?fetchFailed .
+        }
+      }
+    }
+  `);
+
+  // Several resources may share a source, so several reports may match; any of
+  // them describes the same publication and the first is taken for stability.
+  const reports = new Map<string, ReusableReport>();
+  for (const binding of result?.results.bindings ?? []) {
+    const source = binding.source?.value;
+    if (source && binding.report && !reports.has(source)) {
+      reports.set(source, {
+        uri: binding.report.value,
+        conforms: binding.conforms?.value === 'true',
+        fetchFailed: binding.fetchFailed?.value === 'true',
+      });
+    }
+  }
+  return reports;
+}
+
 /* Finds a report this service wrote for a publication, to reuse for another
    resource sharing that publication. The batch uses it for a source it has
    just validated in the same run, so it only reads the store rather than
@@ -299,34 +348,76 @@ export async function findReportForSource(
   source: string,
   reportsGraph: string,
 ): Promise<ReusableReport | undefined> {
+  const reports = await queryReportsForSources([source], reportsGraph);
+  return reports.get(source);
+}
+
+/* Lists resources this service validates that have no report from this
+   service yet, limited to the given resources. It is getUnvalidatedResources'
+   query narrowed to those resources.
+   There is no LIMIT: the result has one row per type, per incoming relation and
+   per report of the same source, so a limit counted in rows would cut off
+   whole resources, not just their extra rows. The list of subjects is the
+   bound instead, and the caller batches it to keep the query small.
+   param:
+   - subjects: the resources to look at, at least one. The list becomes one
+     VALUES clause, so the caller batches large lists rather than passing all
+     of them here.
+   - reportsGraph: the graph to look for existing reports in
+   returns:
+   - the same as getUnvalidatedResources, for the subjects that qualify
+*/
+export async function getUnvalidatedResourcesBySubjects(
+  subjects: string[],
+  reportsGraph: string,
+): Promise<
+  { uri: string; info: ResourceInfo; reusableReport?: ReusableReport }[]
+> {
+  const valueTypes = Object.keys(TYPES_BY_URI).map(sparqlEscapeUri).join(' ');
+  const valueRelations = Object.keys(TYPES_BY_RELATION)
+    .map(sparqlEscapeUri)
+    .join(' ');
+
   const result = await query(`
-    SELECT ?report ?conforms ?fetchFailed
+    SELECT DISTINCT ?resource ?type ?relation ?derivedFrom ?existingReport
+                    ?existingConforms ?existingFetchFailed
     WHERE {
-      GRAPH ${sparqlEscapeUri(reportsGraph)} {
-        ?report <http://www.w3.org/ns/prov#wasDerivedFrom> ${sparqlEscapeUri(source)} ;
-          a <http://www.w3.org/ns/shacl#ValidationReport> ;
-          <http://www.w3.org/ns/shacl#conforms> ?conforms ;
-          <http://www.w3.org/ns/prov#wasGeneratedBy> ${sparqlEscapeUri(SERVICE_URI)} .
-        # A pointer report holds no result, so only a report that generated
-        # one can be reused.
-        FILTER NOT EXISTS {
-          ?report <http://mu.semte.ch/vocabularies/ext/reusesReport> ?reused .
+      VALUES ?resource { ${subjects.map(sparqlEscapeUri).join(' ')} }
+      ?resource <http://www.w3.org/ns/prov#wasDerivedFrom> ?derivedFrom .
+      {
+        ?resource a ?type .
+        VALUES ?type { ${valueTypes} }
+      } UNION {
+        ?x ?relation ?resource .
+        VALUES ?relation { ${valueRelations} }
+      }
+      FILTER NOT EXISTS {
+        GRAPH ${sparqlEscapeUri(reportsGraph)} {
+          ?report <http://purl.org/dc/terms/subject> ?resource ;
+            a <http://www.w3.org/ns/shacl#ValidationReport> ;
+            <http://www.w3.org/ns/prov#wasGeneratedBy> ${sparqlEscapeUri(SERVICE_URI)} .
         }
-        OPTIONAL {
-          ?report <http://mu.semte.ch/vocabularies/ext/fetchFailed> ?fetchFailed .
+      }
+      OPTIONAL {
+        GRAPH ${sparqlEscapeUri(reportsGraph)} {
+          ?existingReport <http://www.w3.org/ns/prov#wasDerivedFrom> ?derivedFrom ;
+            a <http://www.w3.org/ns/shacl#ValidationReport> ;
+            <http://www.w3.org/ns/shacl#conforms> ?existingConforms ;
+            <http://www.w3.org/ns/prov#wasGeneratedBy> ${sparqlEscapeUri(SERVICE_URI)} .
+          FILTER NOT EXISTS {
+            ?existingReport <http://mu.semte.ch/vocabularies/ext/reusesReport> ?reused .
+          }
+          OPTIONAL {
+            ?existingReport <http://mu.semte.ch/vocabularies/ext/fetchFailed> ?existingFetchFailed .
+          }
         }
       }
     }
-    LIMIT 1
   `);
 
-  const binding = result?.results.bindings?.[0];
-  if (!binding?.report) {
-    return undefined;
-  }
-  return {
-    uri: binding.report.value,
-    conforms: binding.conforms?.value === 'true',
-    fetchFailed: binding.fetchFailed?.value === 'true',
-  };
+  const rows = (result?.results.bindings ?? []) as unknown as BatchRow[];
+
+  return [...groupRowsByResource(rows)].map(([uri, resourceRows]) =>
+    toResourceInfo(uri, resourceRows),
+  );
 }

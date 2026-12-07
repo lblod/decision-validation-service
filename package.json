@@ -33,6 +33,7 @@
   "dependencies": {
     "@lblod/lib-decision-validation": "^1.1.1",
     "@lblod/mu-auth-sudo": "^1.1.0",
+    "body-parser": "^2.4.0",
     "cron": "^4.4.2",
     "lru-cache": "5.1.1",
     "uuid": "^14.0.3"

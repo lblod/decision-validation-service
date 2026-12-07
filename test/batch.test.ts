@@ -8,6 +8,7 @@ import type { ResourceToValidate } from '../lib/batch';
  * reports module records what is written (and fails on demand).
  */
 const getUnvalidatedResources = vi.fn();
+const getUnvalidatedResourcesBySubjects = vi.fn();
 const findReportForSource = vi.fn();
 const fetchPublicationWithRetry = vi.fn();
 const validateDocumentType = vi.fn();
@@ -17,6 +18,8 @@ vi.mock('../lib/resource', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/resource')>()),
   getUnvalidatedResources: (...args: unknown[]) =>
     getUnvalidatedResources(...args),
+  getUnvalidatedResourcesBySubjects: (...args: unknown[]) =>
+    getUnvalidatedResourcesBySubjects(...args),
   findReportForSource: (...args: unknown[]) => findReportForSource(...args),
 }));
 vi.mock('../lib/validation', async (importOriginal) => ({
@@ -30,7 +33,7 @@ vi.mock('../lib/reports', async (importOriginal) => ({
   storeReport: (...args: unknown[]) => storeReport(...args),
 }));
 
-const { validateBatch } = await import('../lib/batch');
+const { validateBatch, validateDeltaSubjects } = await import('../lib/batch');
 
 const OK_REPORT: ValidationReport = {
   res: { classes: [], maturity: 'Niveau 0' as never },
@@ -55,6 +58,10 @@ const log = await import('../lib/log');
 
 function setUp(resources: ResourceToValidate[]) {
   getUnvalidatedResources.mockResolvedValue(resources);
+  // By default a delta's subjects are all validatable.
+  getUnvalidatedResourcesBySubjects.mockImplementation(
+    async (subjects: string[]) => subjects.map((uri) => resource(uri)),
+  );
   findReportForSource.mockResolvedValue(undefined);
   fetchPublicationWithRetry.mockResolvedValue([]);
   validateDocumentType.mockResolvedValue(OK_REPORT);
@@ -378,5 +385,111 @@ describe('validateBatch', () => {
       fetchFailed: false,
       reusesReport: 'http://data.lblod.info/id/reports/from-listing',
     });
+  });
+});
+
+describe('validateDeltaSubjects', () => {
+  test('validates the subjects the delta named', async () => {
+    setUp([]);
+
+    await validateDeltaSubjects([
+      'http://example.org/a',
+      'http://example.org/b',
+    ]);
+
+    // One store lookup for all subjects, not one per subject.
+    expect(getUnvalidatedResourcesBySubjects).toHaveBeenCalledWith(
+      ['http://example.org/a', 'http://example.org/b'],
+      'http://mu.semte.ch/graphs/validation-reports',
+    );
+    expect(storeReport).toHaveBeenCalledTimes(2);
+    expect(storeReport).toHaveBeenCalledWith(OK_REPORT, {
+      subject: 'http://example.org/a',
+      source: 'http://example.org/a/publication.html',
+      conforms: true,
+      durationMs: expect.any(Number),
+      fetchFailed: false,
+    });
+  });
+
+  test('does nothing without subjects', async () => {
+    setUp([]);
+
+    await validateDeltaSubjects([]);
+
+    expect(getUnvalidatedResourcesBySubjects).not.toHaveBeenCalled();
+  });
+
+  test('skips a subject the store does not list', async () => {
+    setUp([]);
+    // The subject listing leaves out what needs no report: no
+    // prov:wasDerivedFrom, or already reported.
+    getUnvalidatedResourcesBySubjects.mockResolvedValue([]);
+
+    await validateDeltaSubjects(['http://example.org/reported']);
+
+    expect(storeReport).not.toHaveBeenCalled();
+    expect(log.error).not.toHaveBeenCalled();
+  });
+
+  test('skips a subject without a known type instead of failing it', async () => {
+    setUp([]);
+    // As the subject listing returns it: derived, but without a known type.
+    getUnvalidatedResourcesBySubjects.mockResolvedValue([
+      untypedResource('http://example.org/untyped'),
+    ]);
+
+    await validateDeltaSubjects(['http://example.org/untyped']);
+
+    // A delta names whatever it touches; a resource without a type is not ours
+    // to validate yet, which is not an error.
+    expect(storeReport).not.toHaveBeenCalled();
+    expect(log.error).not.toHaveBeenCalled();
+    expect(summary()).toContain('no resources to validate, nothing to do');
+  });
+
+  test('does not list every resource without a report itself', async () => {
+    setUp([]);
+
+    await validateDeltaSubjects(['http://example.org/a']);
+
+    // The normal listing is the batch's, not the delta check's.
+    expect(getUnvalidatedResources).not.toHaveBeenCalled();
+  });
+
+  test('looks the subjects up in batches of the configured size', async () => {
+    setUp([]);
+    // test/setup-env.ts sets the lookup batch size to 2.
+    const subjects = [
+      'http://example.org/1',
+      'http://example.org/2',
+      'http://example.org/3',
+      'http://example.org/4',
+      'http://example.org/5',
+    ];
+
+    await validateDeltaSubjects(subjects);
+
+    // One VALUES clause per batch, never one holding every URI at once.
+    expect(getUnvalidatedResourcesBySubjects).toHaveBeenCalledTimes(3);
+    expect(
+      getUnvalidatedResourcesBySubjects.mock.calls.map((c) => c[0]),
+    ).toEqual([
+      ['http://example.org/1', 'http://example.org/2'],
+      ['http://example.org/3', 'http://example.org/4'],
+      ['http://example.org/5'],
+    ]);
+  });
+
+  test('validates the subjects of every lookup batch', async () => {
+    setUp([]);
+
+    await validateDeltaSubjects([
+      'http://example.org/1',
+      'http://example.org/2',
+      'http://example.org/3',
+    ]);
+
+    expect(storeReport).toHaveBeenCalledTimes(3);
   });
 });
