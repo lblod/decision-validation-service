@@ -7,6 +7,7 @@ import {
 } from 'mu';
 import { v4 as uuid } from 'uuid';
 import { SERVICE_URI } from './env';
+import { debug } from './log.js';
 import type { ValidationReport } from './validation';
 
 // The graph the reports are written to. Overridable per deployment.
@@ -34,6 +35,48 @@ export type StoredReport = {
   uri: string;
 };
 
+/* Collects the distinct shape URIs the report's subjects were validated
+   against. Each validated subject carries its own usedShape, and different
+   subjects (and nested ones) usually share shapes, so they are deduplicated.
+   A fetch-failure report has no subjects and therefore no shapes.
+   param:
+   - report: the { res, errors } report
+   returns:
+   - the distinct shape URIs, in the order they first occur
+*/
+function usedShapeUris(report: ValidationReport): string[] {
+  const shapes = new Set<string>();
+  const collect = (subject: any) => {
+    if (typeof subject?.usedShape === 'string') {
+      shapes.add(subject.usedShape);
+    }
+    (subject?.properties ?? []).forEach((property: any) => {
+      if (Array.isArray(property?.value)) {
+        property.value.forEach(collect);
+      }
+    });
+  };
+  report.res.classes.forEach((collection) => {
+    collection.objects.forEach(collect);
+  });
+  return [...shapes];
+}
+
+/* The ext:validationDurationMs triple, or an empty string when the duration
+   is unknown so the predicate is left out.
+   param:
+   - durationMs: the generation time in milliseconds, if known
+   returns:
+   - the triple, terminated by a semicolon, or ''
+*/
+function durationTriple(durationMs?: number): string {
+  if (durationMs === undefined) {
+    return '';
+  }
+  const ms = Math.round(durationMs);
+  return `<http://mu.semte.ch/vocabularies/ext/validationDurationMs> "${ms}"^^<http://www.w3.org/2001/XMLSchema#integer> ;`;
+}
+
 export type StoreReportOptions = {
   // The resource that was validated; written as dct:subject.
   subject: string;
@@ -42,6 +85,10 @@ export type StoreReportOptions = {
   // Whether the publication could not be fetched; written as ext:fetchFailed.
   // Not written when false.
   fetchFailed?: boolean;
+  // How long generating the report took (fetching and validating), in
+  // milliseconds; written as ext:validationDurationMs when given. Storing the
+  // report is not part of it, since the duration is only known afterwards.
+  durationMs?: number;
   graph?: string;
   created?: Date;
 };
@@ -54,10 +101,15 @@ export type StoreReportOptions = {
    - options.subject: the validated resource URI (dct:subject)
    - options.conforms: whether the publication conforms to the shape
    - options.fetchFailed: true when the publication could not be fetched
+   - options.durationMs: how long generating the report took, written as
+     ext:validationDurationMs when given
    - options.graph: the graph to write to (REPORTS_GRAPH by default)
    - options.created: dct:created (now by default)
+   The distinct shapes the report's subjects were validated against are written
+   as sh:sourceShape, one triple per shape.
    returns:
-   - the short id (a uuid) and the automated resource URI
+   - the short id (a uuid) and the automated resource URI; the URI is also
+     logged at debug level once the report is written
 */
 export async function storeReport(
   report: ValidationReport,
@@ -73,6 +125,15 @@ export async function storeReport(
   const fetchFailed = options.fetchFailed
     ? `<http://mu.semte.ch/vocabularies/ext/fetchFailed> ${sparqlEscapeBool(true)} ;`
     : '';
+  // One sh:sourceShape per distinct shape; a fetch-failure report has none,
+  // so the clause is dropped entirely rather than written empty.
+  const sourceShapes = usedShapeUris(report).map(sparqlEscapeUri).join(', ');
+  const sourceShape =
+    sourceShapes !== ''
+      ? `<http://www.w3.org/ns/shacl#sourceShape> ${sourceShapes} ;`
+      : '';
+  // The generation time in whole milliseconds; left out when unknown.
+  const duration = durationTriple(options.durationMs);
 
   await updateSudo(`
     INSERT DATA {
@@ -83,11 +144,14 @@ export async function storeReport(
           <http://www.w3.org/ns/prov#wasGeneratedBy> ${sparqlEscapeUri(SERVICE_URI)} ;
           <http://www.w3.org/ns/shacl#conforms> ${sparqlEscapeBool(options.conforms)} ;
           ${fetchFailed}
+          ${sourceShape}
+          ${duration}
           <http://purl.org/dc/terms/created> ${sparqlEscapeDateTime(created)} ;
           <http://mu.semte.ch/vocabularies/ext/libDecisionValidationJSON> ${sparqlEscapeString(json)} .
       }
     }
   `);
 
+  debug(`stored report ${uri} for ${options.subject}`);
   return { id, uri };
 }

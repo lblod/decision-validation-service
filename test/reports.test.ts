@@ -31,6 +31,62 @@ function report(): ValidationReport {
   };
 }
 
+const DOCUMENT_SHAPE =
+  'https://data.vlaanderen.be/shacl/besluit-publicatie#DocumentShape';
+const AGENDAPUNT_SHAPE =
+  'https://data.vlaanderen.be/shacl/besluit-publicatie#AgendapuntShape';
+
+// A report whose subjects were validated against shapes: two subjects share
+// the DocumentShape, one nested subject uses the AgendapuntShape.
+function reportWithShapes(): ValidationReport {
+  const source = report();
+  source.res.classes = [
+    {
+      classURI: 'http://example.org/Document',
+      className: 'Document',
+      count: 2,
+      objects: [
+        {
+          uri: 'http://example.org/document',
+          class: 'http://example.org/Document',
+          className: 'Document',
+          usedShape: DOCUMENT_SHAPE,
+          totalCount: 1,
+          properties: [
+            {
+              name: 'agendapunt',
+              path: 'http://example.org/agendapunt',
+              description: '',
+              value: [
+                {
+                  uri: 'http://example.org/agendapunt/1',
+                  class: 'http://example.org/Agendapunt',
+                  className: 'Agendapunt',
+                  usedShape: AGENDAPUNT_SHAPE,
+                  totalCount: 0,
+                  properties: [],
+                },
+              ],
+              minCount: 1,
+              actualCount: 1,
+              valid: true,
+            },
+          ],
+        },
+        {
+          uri: 'http://example.org/document-2',
+          class: 'http://example.org/Document',
+          className: 'Document',
+          usedShape: DOCUMENT_SHAPE,
+          totalCount: 0,
+          properties: [],
+        },
+      ],
+    },
+  ] as unknown as ValidationReport['res']['classes'];
+  return source;
+}
+
 describe('reportToJson', () => {
   test('serialises the report as JSON', async () => {
     const source = report();
@@ -129,5 +185,79 @@ describe('storeReport', () => {
     // predicate after it still starts with its own semicolon-terminated line.
     expect(text).toContain(`<${SHACL}conforms> "true"^^<${XSD_BOOLEAN}> ;\n`);
     expect(text).toContain('<http://purl.org/dc/terms/created> "');
+  });
+
+  test('logs the stored report URI at debug level', async () => {
+    updateSudo.mockClear();
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    const stored = await storeReport(report(), {
+      subject: SUBJECT,
+      conforms: true,
+    });
+
+    // LOG_LEVEL=debug is set by the test setup, so the line is logged.
+    expect(logSpy).toHaveBeenCalledWith(
+      '[debug]',
+      `stored report ${stored.uri} for ${SUBJECT}`,
+    );
+    logSpy.mockRestore();
+  });
+
+  test('logs nothing when writing the report fails', async () => {
+    updateSudo.mockClear();
+    updateSudo.mockRejectedValueOnce(new Error('store down'));
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(
+      storeReport(report(), { subject: SUBJECT, conforms: true }),
+    ).rejects.toThrow('store down');
+
+    expect(logSpy).not.toHaveBeenCalled();
+    logSpy.mockRestore();
+  });
+
+  test('links the report to each distinct shape it used', async () => {
+    updateSudo.mockClear();
+    await storeReport(reportWithShapes(), {
+      subject: SUBJECT,
+      conforms: false,
+    });
+
+    const text = updateSudo.mock.calls[0][0];
+    // The two subjects sharing DocumentShape yield one triple.
+    expect(text).toContain(`<${SHACL}sourceShape> <${DOCUMENT_SHAPE}>`);
+    expect(text).toContain(', <' + AGENDAPUNT_SHAPE + '> ;');
+    expect(text.match(/shacl#sourceShape/g)).toHaveLength(1);
+  });
+
+  test('leaves sh:sourceShape out of a fetch-failure report', async () => {
+    updateSudo.mockClear();
+    await storeReport(report(), { subject: SUBJECT, conforms: false });
+
+    const text = updateSudo.mock.calls[0][0];
+    expect(text).not.toContain('sourceShape');
+  });
+
+  test('stores the generation duration in whole milliseconds', async () => {
+    updateSudo.mockClear();
+    await storeReport(report(), {
+      subject: SUBJECT,
+      conforms: true,
+      durationMs: 4520.7,
+    });
+
+    const text = updateSudo.mock.calls[0][0];
+    expect(text).toContain(
+      '<http://mu.semte.ch/vocabularies/ext/validationDurationMs> "4521"^^<http://www.w3.org/2001/XMLSchema#integer>',
+    );
+  });
+
+  test('leaves the duration out when it is unknown', async () => {
+    updateSudo.mockClear();
+    await storeReport(report(), { subject: SUBJECT, conforms: true });
+
+    const text = updateSudo.mock.calls[0][0];
+    expect(text).not.toContain('validationDurationMs');
   });
 });

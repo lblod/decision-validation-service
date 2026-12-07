@@ -16,3 +16,17 @@ export function warn(...message: unknown[]): void {
 export function error(...message: unknown[]): void {
   console.error('[error]', ...message);
 }
+
+/* Formats a duration for the log: milliseconds below a second, seconds with
+   one decimal above it.
+   param:
+   - durationMs: the duration in milliseconds
+   returns:
+   - the duration as "123ms" or "12.3s"
+*/
+export function formatDuration(durationMs: number): string {
+  if (durationMs < 1000) {
+    return `${Math.round(durationMs)}ms`;
+  }
+  return `${(durationMs / 1000).toFixed(1)}s`;
+}

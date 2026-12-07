@@ -13,7 +13,7 @@ import {
 } from './validation';
 import type { ValidationReport } from './validation';
 import type { Bindings } from '@comunica/types';
-import { debug, error } from './log.js';
+import { debug, error, formatDuration } from './log.js';
 import type { DocumentType } from './resource';
 
 export type ResourceToValidate = {
@@ -25,6 +25,24 @@ export type ValidationOutcome =
   | { uri: string; outcome: 'validated'; report: ValidationReport }
   | { uri: string; outcome: 'fetch-failed'; report: ValidationReport }
   | { uri: string; outcome: 'failed'; error: unknown };
+
+/* Times how long generating a report takes: fetching the publication,
+   retrying the fetch, and validating it. Storing the report is not part of it,
+   since the duration is written with the report and is therefore not known
+   until the store has been prepared. performance.now() is monotonic, unlike
+   Date.now(), so a clock adjustment cannot make the duration negative.
+   param:
+   - generate: the work to time
+   returns:
+   - the work's result and its duration in milliseconds
+*/
+async function timeReportGeneration<T>(
+  generate: () => Promise<T>,
+): Promise<{ result: T; durationMs: number }> {
+  const start = performance.now();
+  const result = await generate();
+  return { result, durationMs: performance.now() - start };
+}
 
 // Downloads and parses a publication, retrying a failed fetch as configured.
 function fetchWithConfiguredRetries(url: string): Promise<Bindings[]> {
@@ -42,10 +60,13 @@ function fetchWithConfiguredRetries(url: string): Promise<Bindings[]> {
      gets a report, stating the fetch failed.
    - Any other error (validation, storing) is thrown, so the batch can report
      it; the resource is left without a report and a later run tries again.
+   returns:
+   - the outcome and how long generating the report took (fetch and validate),
+     in milliseconds
 */
 async function validateResource(
   resource: ResourceToValidate,
-): Promise<ValidationOutcome> {
+): Promise<{ outcome: ValidationOutcome; durationMs: number }> {
   const { uri, info } = resource;
 
   if (!info.type) {
@@ -54,17 +75,27 @@ async function validateResource(
     );
   }
 
-  const { report, fetchFailed } = await fetchAndValidate(info);
+  const { result: validated, durationMs } = await timeReportGeneration(() =>
+    fetchAndValidate(info),
+  );
+  const { report, fetchFailed } = validated;
 
   // Every outcome is stored the same way; a fetch-failure report carries the
   // error, so it is written with conforms false and marked as a failed fetch.
+  // The generation time is stored with the report.
   await storeReport(report, {
     subject: uri,
     conforms: report.errors.length === 0,
     fetchFailed,
+    durationMs,
   });
 
-  return { uri, outcome: fetchFailed ? 'fetch-failed' : 'validated', report };
+  const outcome: ValidationOutcome = {
+    uri,
+    outcome: fetchFailed ? 'fetch-failed' : 'validated',
+    report,
+  };
+  return { outcome, durationMs };
 }
 
 /* Fetches the publication and validates it, or builds a report saying the
@@ -132,8 +163,11 @@ export async function validateBatch(): Promise<void> {
     const resource = resources[index];
     debug(`[${index + 1}/${resources.length}] ${resource.uri}`);
     let outcome: ValidationOutcome;
+    let durationMs: number | undefined;
     try {
-      outcome = await validateResource(resource);
+      const validated = await validateResource(resource);
+      outcome = validated.outcome;
+      durationMs = validated.durationMs;
     } catch (e) {
       outcome = { uri: resource.uri, outcome: 'failed', error: e };
     }
@@ -145,8 +179,14 @@ export async function validateBatch(): Promise<void> {
       counts.failed++;
       logFailure(outcome.uri, outcome.error);
     }
+    // A failed resource has no report duration: its work was aborted, so only
+    // the memory line applies.
+    const duration =
+      durationMs === undefined
+        ? ''
+        : `, report in ${formatDuration(durationMs)}`;
     debug(
-      `[${index + 1}/${resources.length}] ${resource.uri}: ${outcome.outcome}, ` +
+      `[${index + 1}/${resources.length}] ${resource.uri}: ${outcome.outcome}${duration}, ` +
         memoryMb(),
     );
   }

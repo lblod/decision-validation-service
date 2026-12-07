@@ -93,6 +93,7 @@ describe('GET /validate', () => {
     expect(storeReport).toHaveBeenCalledWith(expect.anything(), {
       subject: 'http://example.org/a',
       conforms: true,
+      durationMs: expect.any(Number),
     });
     expect(res.send).toHaveBeenCalled();
   });
@@ -104,5 +105,21 @@ describe('GET /validate', () => {
     await handler(request, fakeResponse(), vi.fn());
 
     expect(storeReport).not.toHaveBeenCalled();
+  });
+
+  test('logs how long generating the report took', async () => {
+    const handler = await loadHandler();
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await handler(request, fakeResponse(), vi.fn());
+
+    // LOG_LEVEL=debug is set by the test setup; the lookup query is included.
+    expect(logSpy).toHaveBeenCalledWith(
+      '[debug]',
+      expect.stringMatching(
+        /^report for http:\/\/example\.org\/a generated in \d+m?s$/,
+      ),
+    );
+    logSpy.mockRestore();
   });
 });

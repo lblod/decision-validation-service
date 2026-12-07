@@ -60,4 +60,13 @@ describe('log', () => {
     expect(warn).toHaveBeenCalledWith('[warn]', 'careful');
     expect(error).toHaveBeenCalledWith('[error]', 'broken');
   });
+
+  test('formats durations in milliseconds below a second, seconds above', async () => {
+    const log = await loadLog('debug');
+
+    expect(log.formatDuration(0)).toBe('0ms');
+    expect(log.formatDuration(987.4)).toBe('987ms');
+    expect(log.formatDuration(1000)).toBe('1.0s');
+    expect(log.formatDuration(12_345)).toBe('12.3s');
+  });
 });

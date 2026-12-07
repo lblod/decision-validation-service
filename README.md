@@ -128,9 +128,29 @@ Warnings and errors are always written; `[debug]` lines only when
 [debug] validating 2 resource(s)
 [debug] [1/2] http://example.org/a
 [debug] fetching http://example.org/a/publication.html (attempt 1/3)
-[debug] [1/2] http://example.org/a: validated
+[debug] stored report http://data.lblod.info/id/reports/<uuid> for http://example.org/a
+[debug] [1/2] http://example.org/a: validated, report in 4.5s, heapUsed 85MB, external 12MB, rss 140MB
 [debug] Validated 2 resource(s): 2 validated, 0 fetch failed, 0 failed.
 ```
+
+Each stored report is logged with its URI once it has been written, so a
+report can be looked up from the log. The per-resource line also gives how
+long generating the report took: fetching the publication (with its retries)
+and validating it. Storing the report is not part of it; the same value is
+written to the report as `ext:validationDurationMs`. The batch query that
+lists the resources is not part of it either, since it runs once for the whole
+batch. A resource whose validation failed has no duration, because no report
+was generated.
+
+`/validate` logs the same duration for a single resource, and there it also
+includes the resource lookup query:
+
+```
+[debug] report for http://example.org/a generated in 5.1s
+```
+
+Durations below a second are shown in milliseconds (`987ms`), longer ones in
+seconds with one decimal (`4.5s`).
 
 The scheduler's debug lines name what triggered a run (`cron` or `delta`),
 whether a tick was skipped, and whether a delta queued a run after the
@@ -203,6 +223,9 @@ Every successful validation writes one resource to the reports graph:
   dct:subject <resource-that-was-validated> ;
   prov:wasGeneratedBy <http://data.lblod.info/id/services/decision-validation> ;
   sh:conforms true^^xsd:boolean ;
+  sh:sourceShape <https://data.vlaanderen.be/shacl/besluit-publicatie#DocumentShape>,
+                 <https://data.vlaanderen.be/shacl/besluit-publicatie#ZittingShape> ;
+  ext:validationDurationMs 4520^^xsd:integer ;
   dct:created "2026-12-04T10:20:30.000Z"^^xsd:dateTime ;
   ext:libDecisionValidationJSON "<json of the report>" .
 ```
@@ -210,6 +233,15 @@ Every successful validation writes one resource to the reports graph:
 - `prov:wasGeneratedBy` is the service's own `SERVICE_URI`. It is what the
   batch looks for: only a report from this service means the resource has
   been validated.
+- `sh:sourceShape` links the report to every distinct shape its subjects were
+  validated against, one triple per shape. A publication usually spans several
+  shapes: the bundled Notulen example matches 11. A fetch-failure report has no
+  shapes, so the predicate is left out.
+- `ext:validationDurationMs` is how long generating the report took, in whole
+  milliseconds: fetching the publication (including its retries) and
+  validating it. Storing the report is not part of it, because the duration is
+  written with the report. `/validate` additionally includes its resource
+  lookup query. The value is the same one the debug log shows.
 
 - `dct:subject` is the `uri` that was passed to `/validate`, and the resource
   the batch validated.

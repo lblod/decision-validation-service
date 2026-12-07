@@ -66,6 +66,11 @@ function summary(): string {
   return vi.mocked(log.debug).mock.calls.at(-1)?.[0] as string;
 }
 
+// The per-resource line logged after each resource is processed.
+function resourceLine(): string {
+  return vi.mocked(log.debug).mock.calls.at(-2)?.[0] as string;
+}
+
 describe('validateBatch', () => {
   test('lists the configured batch size of resources and validates them', async () => {
     setUp([resource('http://example.org/a')]);
@@ -80,9 +85,22 @@ describe('validateBatch', () => {
     expect(storeReport).toHaveBeenCalledWith(OK_REPORT, {
       subject: 'http://example.org/a',
       conforms: true,
+      durationMs: expect.any(Number),
       fetchFailed: false,
     });
     expect(summary()).toContain('1 resource(s): 1 validated');
+  });
+
+  test('reports how long generating the report took', async () => {
+    setUp([resource('http://example.org/a')]);
+
+    await validateBatch();
+
+    // The duration covers fetch, validate and store; its exact value is not
+    // asserted.
+    expect(resourceLine()).toMatch(
+      /^\[1\/1\] http:\/\/example\.org\/a: validated, report in \d+m?s/,
+    );
   });
 
   test('fetches with the configured retry settings', async () => {
@@ -124,6 +142,7 @@ describe('validateBatch', () => {
     expect(storeReport).toHaveBeenCalledWith(expect.anything(), {
       subject: 'http://example.org/a',
       conforms: false,
+      durationMs: expect.any(Number),
       fetchFailed: true,
     });
     expect(summary()).toContain('1 resource(s): 0 validated, 1 fetch failed');
@@ -157,6 +176,8 @@ describe('validateBatch', () => {
       'Validation of http://example.org/a failed:',
       expect.stringContaining('shape broken'),
     );
+    // No report was generated, so there is no duration to report.
+    expect(resourceLine()).not.toContain('report in');
   });
 
   test('validates one resource at a time, in order', async () => {
@@ -195,6 +216,7 @@ describe('validateBatch', () => {
     expect(storeReport).toHaveBeenCalledWith(OK_REPORT, {
       subject: 'http://example.org/b',
       conforms: true,
+      durationMs: expect.any(Number),
       fetchFailed: false,
     });
     expect(summary()).toContain(

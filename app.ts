@@ -14,7 +14,7 @@ import { validateBatch } from './lib/batch';
 import { storeReport } from './lib/reports';
 import { getResourceInfo } from './lib/resource';
 import { ValidationScheduler } from './lib/scheduler';
-import { error } from './lib/log';
+import { debug, error, formatDuration } from './lib/log';
 import {
   fetchPublicationWithRetry,
   validateDocumentType,
@@ -63,6 +63,7 @@ app.get('/validate', async function (req, res, next) {
   }
 
   try {
+    const start = performance.now();
     const info = await getResourceInfo(uri);
 
     if (!info) {
@@ -85,17 +86,24 @@ app.get('/validate', async function (req, res, next) {
       includeShapes: req.query.includeShapes === 'true',
       includeExamples: req.query.includeExamples === 'true',
     });
+    const durationMs = performance.now() - start;
 
     // Off by default: the report is only returned. With STORE_ON_VALIDATE the
     // report is also written, which counts as "already validated" for the
     // cron. The stored report never includes the SHACL report or the examples,
-    // whatever was requested in the query.
+    // whatever was requested in the query. The duration stored with it covers
+    // the lookup, fetch and validation, as they all happen for this resource.
     if (STORE_ON_VALIDATE) {
       await storeReport(report, {
         subject: uri,
         conforms: report.errors.length === 0,
+        durationMs,
       });
     }
+
+    // The resource's lookup query is part of generating the report here, so it
+    // is timed from before getResourceInfo.
+    debug(`report for ${uri} generated in ${formatDuration(durationMs)}`);
 
     return res.send(report);
   } catch (e) {
