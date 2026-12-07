@@ -18,6 +18,7 @@ import { SERVICE_URI } from '../lib/env';
 const SHACL = 'http://www.w3.org/ns/shacl#';
 const XSD_BOOLEAN = 'http://www.w3.org/2001/XMLSchema#boolean';
 const SUBJECT = 'https://example.org/zittingen/1/notulen';
+const SOURCE = 'https://example.org/zittingen/1/notulen/publication.html';
 
 function report(): ValidationReport {
   return {
@@ -113,6 +114,7 @@ describe('storeReport', () => {
 
     const stored = await storeReport(report(), {
       subject: SUBJECT,
+      source: SOURCE,
       conforms: false,
       created,
     });
@@ -133,6 +135,9 @@ describe('storeReport', () => {
     );
     expect(text).toContain(`<http://purl.org/dc/terms/subject> <${SUBJECT}>`);
     expect(text).toContain(
+      `<http://www.w3.org/ns/prov#wasDerivedFrom> <${SOURCE}>`,
+    );
+    expect(text).toContain(
       `<http://www.w3.org/ns/prov#wasGeneratedBy> <${SERVICE_URI}>`,
     );
     expect(text).toContain(`<${SHACL}conforms> "false"^^<${XSD_BOOLEAN}>`);
@@ -152,6 +157,7 @@ describe('storeReport', () => {
     updateSudo.mockClear();
     await storeReport(report(), {
       subject: SUBJECT,
+      source: SOURCE,
       conforms: true,
       graph: 'http://example.org/reports',
     });
@@ -164,6 +170,7 @@ describe('storeReport', () => {
     updateSudo.mockClear();
     await storeReport(report(), {
       subject: SUBJECT,
+      source: SOURCE,
       conforms: false,
       fetchFailed: true,
     });
@@ -177,6 +184,7 @@ describe('storeReport', () => {
     updateSudo.mockClear();
     await storeReport(report(), {
       subject: SUBJECT,
+      source: SOURCE,
       conforms: true,
     });
     const text = updateSudo.mock.calls[0][0];
@@ -193,6 +201,7 @@ describe('storeReport', () => {
 
     const stored = await storeReport(report(), {
       subject: SUBJECT,
+      source: SOURCE,
       conforms: true,
     });
 
@@ -210,7 +219,11 @@ describe('storeReport', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
     await expect(
-      storeReport(report(), { subject: SUBJECT, conforms: true }),
+      storeReport(report(), {
+        subject: SUBJECT,
+        source: SOURCE,
+        conforms: true,
+      }),
     ).rejects.toThrow('store down');
 
     expect(logSpy).not.toHaveBeenCalled();
@@ -221,6 +234,7 @@ describe('storeReport', () => {
     updateSudo.mockClear();
     await storeReport(reportWithShapes(), {
       subject: SUBJECT,
+      source: SOURCE,
       conforms: false,
     });
 
@@ -233,7 +247,11 @@ describe('storeReport', () => {
 
   test('leaves sh:sourceShape out of a fetch-failure report', async () => {
     updateSudo.mockClear();
-    await storeReport(report(), { subject: SUBJECT, conforms: false });
+    await storeReport(report(), {
+      subject: SUBJECT,
+      source: SOURCE,
+      conforms: false,
+    });
 
     const text = updateSudo.mock.calls[0][0];
     expect(text).not.toContain('sourceShape');
@@ -243,6 +261,7 @@ describe('storeReport', () => {
     updateSudo.mockClear();
     await storeReport(report(), {
       subject: SUBJECT,
+      source: SOURCE,
       conforms: true,
       durationMs: 4520.7,
     });
@@ -255,9 +274,53 @@ describe('storeReport', () => {
 
   test('leaves the duration out when it is unknown', async () => {
     updateSudo.mockClear();
-    await storeReport(report(), { subject: SUBJECT, conforms: true });
+    await storeReport(report(), {
+      subject: SUBJECT,
+      source: SOURCE,
+      conforms: true,
+    });
 
     const text = updateSudo.mock.calls[0][0];
     expect(text).not.toContain('validationDurationMs');
+  });
+
+  test('stores a reusing report as a pointer without a result of its own', async () => {
+    updateSudo.mockClear();
+    const reusedUri = 'http://data.lblod.info/id/reports/original';
+
+    await storeReport(undefined, {
+      subject: SUBJECT,
+      source: SOURCE,
+      conforms: false,
+      fetchFailed: true,
+      reusesReport: reusedUri,
+    });
+
+    const text = updateSudo.mock.calls[0][0];
+    expect(text).toContain(
+      `<http://mu.semte.ch/vocabularies/ext/reusesReport> <${reusedUri}>`,
+    );
+    expect(text).toContain(`<http://purl.org/dc/terms/subject> <${SUBJECT}>`);
+    expect(text).toContain(
+      `<http://www.w3.org/ns/prov#wasDerivedFrom> <${SOURCE}>`,
+    );
+    expect(text).toContain(`<${SHACL}conforms> "false"^^<${XSD_BOOLEAN}>`);
+    expect(text).toContain('fetchFailed> "true"');
+    // Nothing was generated: no JSON, shapes or duration.
+    expect(text).not.toContain('libDecisionValidationJSON');
+    expect(text).not.toContain('sourceShape');
+    expect(text).not.toContain('validationDurationMs');
+  });
+
+  test('refuses to store when there is no report and no reuse', async () => {
+    updateSudo.mockClear();
+    await expect(
+      storeReport(undefined, {
+        subject: SUBJECT,
+        source: SOURCE,
+        conforms: true,
+      }),
+    ).rejects.toThrow(`No report to store for ${SUBJECT}.`);
+    expect(updateSudo).not.toHaveBeenCalled();
   });
 });

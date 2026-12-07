@@ -8,6 +8,7 @@ import type { ResourceToValidate } from '../lib/batch';
  * reports module records what is written (and fails on demand).
  */
 const getUnvalidatedResources = vi.fn();
+const findReportForSource = vi.fn();
 const fetchPublicationWithRetry = vi.fn();
 const validateDocumentType = vi.fn();
 const storeReport = vi.fn();
@@ -16,6 +17,7 @@ vi.mock('../lib/resource', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/resource')>()),
   getUnvalidatedResources: (...args: unknown[]) =>
     getUnvalidatedResources(...args),
+  findReportForSource: (...args: unknown[]) => findReportForSource(...args),
 }));
 vi.mock('../lib/validation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/validation')>()),
@@ -53,9 +55,13 @@ const log = await import('../lib/log');
 
 function setUp(resources: ResourceToValidate[]) {
   getUnvalidatedResources.mockResolvedValue(resources);
+  findReportForSource.mockResolvedValue(undefined);
   fetchPublicationWithRetry.mockResolvedValue([]);
   validateDocumentType.mockResolvedValue(OK_REPORT);
-  storeReport.mockResolvedValue(null);
+  storeReport.mockImplementation(async () => ({
+    id: 'report-id',
+    uri: 'http://data.lblod.info/id/reports/report-id',
+  }));
   vi.spyOn(log, 'debug').mockImplementation(() => undefined);
   vi.spyOn(log, 'warn').mockImplementation(() => undefined);
   vi.spyOn(log, 'error').mockImplementation(() => undefined);
@@ -84,6 +90,7 @@ describe('validateBatch', () => {
     );
     expect(storeReport).toHaveBeenCalledWith(OK_REPORT, {
       subject: 'http://example.org/a',
+      source: 'http://example.org/a/publication.html',
       conforms: true,
       durationMs: expect.any(Number),
       fetchFailed: false,
@@ -127,7 +134,7 @@ describe('validateBatch', () => {
       expect.stringContaining('without a known document type'),
     );
     expect(summary()).toContain(
-      '1 resource(s): 0 validated, 0 fetch failed, 1 failed',
+      '1 resource(s): 0 validated, 0 fetch failed, 0 reused, 1 failed',
     );
   });
 
@@ -141,6 +148,7 @@ describe('validateBatch', () => {
     expect(storeReport).toHaveBeenCalledTimes(1);
     expect(storeReport).toHaveBeenCalledWith(expect.anything(), {
       subject: 'http://example.org/a',
+      source: 'http://example.org/a/publication.html',
       conforms: false,
       durationMs: expect.any(Number),
       fetchFailed: true,
@@ -170,7 +178,7 @@ describe('validateBatch', () => {
     // No report, so the next run tries again.
     expect(storeReport).not.toHaveBeenCalled();
     expect(summary()).toContain(
-      '1 resource(s): 0 validated, 0 fetch failed, 1 failed',
+      '1 resource(s): 0 validated, 0 fetch failed, 0 reused, 1 failed',
     );
     expect(log.error).toHaveBeenCalledWith(
       'Validation of http://example.org/a failed:',
@@ -206,7 +214,10 @@ describe('validateBatch', () => {
     storeReport.mockImplementation(
       async (_report: ValidationReport, options: { subject: string }) => {
         if (options.subject.endsWith('/a')) throw new Error('store down');
-        return null;
+        return {
+          id: 'report-id',
+          uri: 'http://data.lblod.info/id/reports/report-id',
+        };
       },
     );
 
@@ -215,12 +226,157 @@ describe('validateBatch', () => {
     // /b was stored even though storing /a failed.
     expect(storeReport).toHaveBeenCalledWith(OK_REPORT, {
       subject: 'http://example.org/b',
+      source: 'http://example.org/b/publication.html',
       conforms: true,
       durationMs: expect.any(Number),
       fetchFailed: false,
     });
     expect(summary()).toContain(
-      '2 resource(s): 1 validated, 0 fetch failed, 1 failed',
+      '2 resource(s): 1 validated, 0 fetch failed, 0 reused, 1 failed',
     );
+  });
+
+  test('reuses a report for the same source instead of validating again', async () => {
+    const resourceWithReuse: ResourceToValidate = {
+      ...resource('http://example.org/a'),
+      reusableReport: {
+        uri: 'http://data.lblod.info/id/reports/original',
+        conforms: false,
+        fetchFailed: true,
+      },
+    };
+    setUp([resourceWithReuse]);
+
+    await validateBatch();
+
+    // Nothing was fetched or validated; a pointer report was stored instead.
+    expect(fetchPublicationWithRetry).not.toHaveBeenCalled();
+    expect(validateDocumentType).not.toHaveBeenCalled();
+    expect(storeReport).toHaveBeenCalledWith(undefined, {
+      subject: 'http://example.org/a',
+      source: 'http://example.org/a/publication.html',
+      conforms: false,
+      fetchFailed: true,
+      reusesReport: 'http://data.lblod.info/id/reports/original',
+    });
+    expect(summary()).toContain(
+      '1 resource(s): 0 validated, 0 fetch failed, 1 reused, 0 failed',
+    );
+  });
+
+  test('logs no duration for a reused report', async () => {
+    setUp([
+      {
+        ...resource('http://example.org/a'),
+        reusableReport: {
+          uri: 'http://data.lblod.info/id/reports/original',
+          conforms: true,
+          fetchFailed: false,
+        },
+      },
+    ]);
+
+    await validateBatch();
+
+    // Reusing a report takes a single write, so there is nothing worth timing.
+    expect(resourceLine()).not.toContain('report in');
+  });
+
+  test('reuses a report generated earlier in the same batch', async () => {
+    const shared = 'http://example.org/shared.html';
+    setUp([
+      {
+        uri: 'http://example.org/a',
+        info: { type: 'Agenda', derivedFrom: shared },
+      },
+      {
+        uri: 'http://example.org/b',
+        info: { type: 'Agenda', derivedFrom: shared },
+      },
+    ]);
+    // The report the first resource writes is what the store then returns.
+    findReportForSource.mockResolvedValue({
+      uri: 'http://data.lblod.info/id/reports/report-id',
+      conforms: true,
+      fetchFailed: false,
+    });
+
+    await validateBatch();
+
+    // The shared publication is fetched and validated once, for the first
+    // resource.
+    expect(fetchPublicationWithRetry).toHaveBeenCalledTimes(1);
+    expect(validateDocumentType).toHaveBeenCalledTimes(1);
+
+    // The second resource reuses the report of the first, read from the store.
+    expect(findReportForSource).toHaveBeenCalledWith(
+      shared,
+      expect.any(String),
+    );
+    expect(storeReport).toHaveBeenCalledTimes(2);
+    expect(storeReport).toHaveBeenLastCalledWith(undefined, {
+      subject: 'http://example.org/b',
+      source: shared,
+      conforms: true,
+      fetchFailed: false,
+      reusesReport: 'http://data.lblod.info/id/reports/report-id',
+    });
+    expect(summary()).toContain(
+      '2 resource(s): 1 validated, 0 fetch failed, 1 reused, 0 failed',
+    );
+  });
+
+  test('consults the store for a source only once it was validated', async () => {
+    const shared = 'http://example.org/shared.html';
+    setUp([
+      {
+        uri: 'http://example.org/a',
+        info: { type: 'Agenda', derivedFrom: shared },
+      },
+      {
+        uri: 'http://example.org/b',
+        info: { type: 'Agenda', derivedFrom: shared },
+      },
+    ]);
+
+    await validateBatch();
+
+    // The store has nothing for the source, so the first resource fetched and
+    // validated; the store is only consulted for the second, which shares it.
+    expect(findReportForSource).toHaveBeenCalledTimes(1);
+  });
+
+  test('prefers the report offered by the listing over an in-batch one', async () => {
+    // Both describe the same publication; the listing's report is the stored
+    // result it already knew about, and it is used as is.
+    const shared = 'http://example.org/shared.html';
+    const listedReuse = {
+      uri: 'http://data.lblod.info/id/reports/from-listing',
+      conforms: true,
+      fetchFailed: false,
+    };
+    setUp([
+      {
+        uri: 'http://example.org/a',
+        info: { type: 'Agenda', derivedFrom: shared },
+      },
+      {
+        uri: 'http://example.org/b',
+        info: { type: 'Agenda', derivedFrom: shared },
+        reusableReport: listedReuse,
+      },
+    ]);
+
+    await validateBatch();
+
+    // The listing's report is used as is, without asking the store again.
+    expect(findReportForSource).not.toHaveBeenCalled();
+    expect(storeReport).toHaveBeenLastCalledWith(undefined, {
+      subject: 'http://example.org/b',
+      source: shared,
+      conforms: true,
+      fetchFailed: false,
+      reusesReport: 'http://data.lblod.info/id/reports/from-listing',
+    });
   });
 });

@@ -4,8 +4,8 @@ import {
   VALIDATION_BATCH_SIZE,
 } from './env';
 import { REPORTS_GRAPH, storeReport } from './reports';
-import { getUnvalidatedResources } from './resource';
-import type { ResourceInfo } from './resource';
+import { findReportForSource, getUnvalidatedResources } from './resource';
+import type { ReusableReport, ResourceInfo } from './resource';
 import {
   buildFetchFailureReport,
   fetchPublicationWithRetry,
@@ -19,11 +19,14 @@ import type { DocumentType } from './resource';
 export type ResourceToValidate = {
   uri: string;
   info: ResourceInfo;
+  // A report for the same source written for another resource, if any.
+  reusableReport?: ReusableReport;
 };
 
 export type ValidationOutcome =
   | { uri: string; outcome: 'validated'; report: ValidationReport }
   | { uri: string; outcome: 'fetch-failed'; report: ValidationReport }
+  | { uri: string; outcome: 'reused' }
   | { uri: string; outcome: 'failed'; error: unknown };
 
 /* Times how long generating a report takes: fetching the publication,
@@ -56,23 +59,45 @@ function fetchWithConfiguredRetries(url: string): Promise<Bindings[]> {
    - The batch query only lists resources with a known document type, so a
      resource without one is a bug in the listing: it throws rather than
      silently validating nothing.
-   - The publication is fetched with retries; a fetch that keeps failing still
-     gets a report, stating the fetch failed.
+   - When another resource already has a report for the same publication, that
+     report is reused: nothing is fetched or validated, and the resource gets a
+     small report pointing at it. The lookup covers both an earlier batch and
+     a resource validated earlier in this same batch.
+   - Otherwise the publication is fetched with retries; a fetch that keeps
+     failing still gets a report, stating the fetch failed.
    - Any other error (validation, storing) is thrown, so the batch can report
      it; the resource is left without a report and a later run tries again.
+   param:
+   - resource: the resource to validate
+   - validatedSources: the publications validated in this run; when the
+     resource's source is in it, that source's report is read from the store
+     and reused instead of fetching and validating the publication again
    returns:
    - the outcome and how long generating the report took (fetch and validate),
-     in milliseconds
+     in milliseconds; undefined for a reused report, which generates nothing
 */
 async function validateResource(
   resource: ResourceToValidate,
-): Promise<{ outcome: ValidationOutcome; durationMs: number }> {
+  validatedSources: Set<string>,
+): Promise<{ outcome: ValidationOutcome; durationMs?: number }> {
   const { uri, info } = resource;
 
   if (!info.type) {
     throw new Error(
       `Resource ${uri} was listed for validation without a known document type.`,
     );
+  }
+
+  // A report known from the listing, or one for a source validated earlier in
+  // this run, is reused; both describe the same publication.
+  const reusableReport =
+    resource.reusableReport ??
+    (validatedSources.has(info.derivedFrom)
+      ? await findReportForSource(info.derivedFrom, REPORTS_GRAPH)
+      : undefined);
+
+  if (reusableReport) {
+    return reuseReport(uri, info, reusableReport);
   }
 
   const { result: validated, durationMs } = await timeReportGeneration(() =>
@@ -85,10 +110,15 @@ async function validateResource(
   // The generation time is stored with the report.
   await storeReport(report, {
     subject: uri,
+    source: info.derivedFrom,
     conforms: report.errors.length === 0,
     fetchFailed,
     durationMs,
   });
+
+  // Later resources sharing this publication reuse its report from the store
+  // instead of fetching and validating it again within the same batch.
+  validatedSources.add(info.derivedFrom);
 
   const outcome: ValidationOutcome = {
     uri,
@@ -96,6 +126,33 @@ async function validateResource(
     report,
   };
   return { outcome, durationMs };
+}
+
+/* Writes a resource's report by reusing one produced for the same publication.
+   The reused report holds the result and the JSON; this one points at it, so
+   the resource counts as validated without fetching or validating again. It
+   carries the reused report's conforms and fetch-failure flag, since those
+   describe this resource's publication too.
+   param:
+   - uri: the resource
+   - info: its type and prov:wasDerivedFrom URL
+   - reused: the report to point at
+   returns:
+   - the outcome, with no duration since nothing was generated
+*/
+async function reuseReport(
+  uri: string,
+  info: ResourceInfo,
+  reused: { uri: string; conforms: boolean; fetchFailed: boolean },
+): Promise<{ outcome: ValidationOutcome; durationMs?: number }> {
+  await storeReport(undefined, {
+    subject: uri,
+    source: info.derivedFrom,
+    conforms: reused.conforms,
+    fetchFailed: reused.fetchFailed,
+    reusesReport: reused.uri,
+  });
+  return { outcome: { uri, outcome: 'reused' } };
 }
 
 /* Fetches the publication and validates it, or builds a report saying the
@@ -156,7 +213,11 @@ export async function validateBatch(): Promise<void> {
 
   // Counted rather than collected: a report holds the parsed publication, and
   // keeping one per resource would hold the whole batch in memory.
-  const counts = { validated: 0, fetchFailed: 0, failed: 0 };
+  const counts = { validated: 0, fetchFailed: 0, reused: 0, failed: 0 };
+  // The publications validated in this run. Only their URLs are kept, so a
+  // later resource sharing one can reuse its report from the store rather than
+  // fetching and validating the publication again.
+  const validatedSources = new Set<string>();
 
   // sequentially validate each resource, trying not to overload vendors
   for (let index = 0; index < resources.length; index++) {
@@ -165,7 +226,7 @@ export async function validateBatch(): Promise<void> {
     let outcome: ValidationOutcome;
     let durationMs: number | undefined;
     try {
-      const validated = await validateResource(resource);
+      const validated = await validateResource(resource, validatedSources);
       outcome = validated.outcome;
       durationMs = validated.durationMs;
     } catch (e) {
@@ -175,6 +236,8 @@ export async function validateBatch(): Promise<void> {
       counts.validated++;
     } else if (outcome.outcome === 'fetch-failed') {
       counts.fetchFailed++;
+    } else if (outcome.outcome === 'reused') {
+      counts.reused++;
     } else {
       counts.failed++;
       logFailure(outcome.uri, outcome.error);
@@ -194,7 +257,7 @@ export async function validateBatch(): Promise<void> {
   debug(
     `Validated ${resources.length} resource(s): ` +
       `${counts.validated} validated, ${counts.fetchFailed} fetch failed, ` +
-      `${counts.failed} failed.`,
+      `${counts.reused} reused, ${counts.failed} failed.`,
   );
 }
 

@@ -92,6 +92,7 @@ describe('GET /validate', () => {
 
     expect(storeReport).toHaveBeenCalledWith(expect.anything(), {
       subject: 'http://example.org/a',
+      source: 'http://example.org/a/publication.html',
       conforms: true,
       durationMs: expect.any(Number),
     });

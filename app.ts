@@ -96,6 +96,7 @@ app.get('/validate', async function (req, res, next) {
     if (STORE_ON_VALIDATE) {
       await storeReport(report, {
         subject: uri,
+        source: info.derivedFrom,
         conforms: report.errors.length === 0,
         durationMs,
       });

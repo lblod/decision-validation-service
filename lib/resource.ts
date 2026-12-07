@@ -90,6 +90,9 @@ type BatchRow = {
   type: Binding;
   relation: Binding;
   derivedFrom: Binding;
+  existingReport: Binding;
+  existingConforms: Binding;
+  existingFetchFailed: Binding;
 };
 
 /* The document type a resource's rdf:type or incoming relation points at.
@@ -157,18 +160,29 @@ function groupRowsByResource(rows: BatchRow[]): Map<string, BatchRow[]> {
   return byResource;
 }
 
+/* A report for the same source, written for another resource, that this
+   resource can reuse instead of fetching and validating again. */
+export type ReusableReport = {
+  uri: string;
+  // Whether the reused report's publication conforms to its shape.
+  conforms: boolean;
+  // Whether the reused report was written because its fetch failed.
+  fetchFailed: boolean;
+};
+
 /* Turns one resource's rows into its ResourceInfo. Like getResourceInfo, the
    type wins over a conflicting relation.
    param:
    - uri: the resource URI
    - rows: the resource's rows, at least one
    returns:
-   - the resource URI with its info
+   - the resource URI with its info and, when a report for the same source was
+     found, that report
 */
 function toResourceInfo(
   uri: string,
   rows: BatchRow[],
-): { uri: string; info: ResourceInfo } {
+): { uri: string; info: ResourceInfo; reusableReport?: ReusableReport } {
   const info: ResourceInfo = {
     derivedFrom: rows[0].derivedFrom!.value,
     type: inferType(
@@ -177,30 +191,57 @@ function toResourceInfo(
       rows.find((row) => row.relation)?.relation,
     ),
   };
-  return { uri, info };
+  // Several resources may share a source, so several reports may match; any of
+  // them describes the same publication and the first is taken for stability.
+  const row = rows.find((candidate) => candidate.existingReport);
+  const reusableReport = row ? reusableReportOf(row) : undefined;
+  return { uri, info, reusableReport };
+}
+
+/* The reusable report a row carries.
+   param:
+   - row: a row with a bound existingReport
+   returns:
+   - the report's URI and the result it records
+*/
+function reusableReportOf(row: BatchRow): ReusableReport {
+  const report = row.existingReport as { value: string };
+  return {
+    uri: report.value,
+    conforms: row.existingConforms?.value === 'true',
+    fetchFailed: row.existingFetchFailed?.value === 'true',
+  };
 }
 
 /* Lists resources this service validates that have no report from this
    service yet. A report written by another service does not count: only a
    report with prov:wasGeneratedBy SERVICE_URI means "already validated".
+   For each resource it also looks for a report of another resource sharing the
+   same prov:wasDerivedFrom, so the batch can reuse that result instead of
+   fetching and validating the publication again. Any such report counts,
+   including a fetch-failure one.
    param:
    - reportsGraph: the graph to look for existing reports in
    - limit: the maximum number of resources to return
    returns:
    - up to `limit` resources with their type (undefined when neither a known
-     type nor a known relation exists) and prov:wasDerivedFrom URL
+     type nor a known relation exists), prov:wasDerivedFrom URL and, when one
+     was found, the URI of a report for the same source to reuse
 */
 export async function getUnvalidatedResources(
   reportsGraph: string,
   limit: number,
-): Promise<{ uri: string; info: ResourceInfo }[]> {
+): Promise<
+  { uri: string; info: ResourceInfo; reusableReport?: ReusableReport }[]
+> {
   const valueTypes = Object.keys(TYPES_BY_URI).map(sparqlEscapeUri).join(' ');
   const valueRelations = Object.keys(TYPES_BY_RELATION)
     .map(sparqlEscapeUri)
     .join(' ');
 
   const result = await query(`
-    SELECT DISTINCT ?resource ?type ?relation ?derivedFrom
+    SELECT DISTINCT ?resource ?type ?relation ?derivedFrom ?existingReport
+                    ?existingConforms ?existingFetchFailed
     WHERE {
       ?resource <http://www.w3.org/ns/prov#wasDerivedFrom> ?derivedFrom .
       {
@@ -217,6 +258,22 @@ export async function getUnvalidatedResources(
             <http://www.w3.org/ns/prov#wasGeneratedBy> ${sparqlEscapeUri(SERVICE_URI)} .
         }
       }
+      OPTIONAL {
+        GRAPH ${sparqlEscapeUri(reportsGraph)} {
+          ?existingReport <http://www.w3.org/ns/prov#wasDerivedFrom> ?derivedFrom ;
+            a <http://www.w3.org/ns/shacl#ValidationReport> ;
+            <http://www.w3.org/ns/shacl#conforms> ?existingConforms ;
+            <http://www.w3.org/ns/prov#wasGeneratedBy> ${sparqlEscapeUri(SERVICE_URI)} .
+          # A pointer report has no result of its own, so only a report that
+          # generated one can be reused; its JSON is read when needed.
+          FILTER NOT EXISTS {
+            ?existingReport <http://mu.semte.ch/vocabularies/ext/reusesReport> ?reused .
+          }
+          OPTIONAL {
+            ?existingReport <http://mu.semte.ch/vocabularies/ext/fetchFailed> ?existingFetchFailed .
+          }
+        }
+      }
     }
     LIMIT ${Number(limit)}
   `);
@@ -226,4 +283,50 @@ export async function getUnvalidatedResources(
   return [...groupRowsByResource(rows)].map(([uri, resourceRows]) =>
     toResourceInfo(uri, resourceRows),
   );
+}
+
+/* Finds a report this service wrote for a publication, to reuse for another
+   resource sharing that publication. The batch uses it for a source it has
+   just validated in the same run, so it only reads the store rather than
+   fetching and validating the publication again.
+   param:
+   - source: the publication's URL (prov:wasDerivedFrom)
+   - reportsGraph: the graph to look for reports in
+   returns:
+   - the report, or undefined when the source has none that can be reused
+*/
+export async function findReportForSource(
+  source: string,
+  reportsGraph: string,
+): Promise<ReusableReport | undefined> {
+  const result = await query(`
+    SELECT ?report ?conforms ?fetchFailed
+    WHERE {
+      GRAPH ${sparqlEscapeUri(reportsGraph)} {
+        ?report <http://www.w3.org/ns/prov#wasDerivedFrom> ${sparqlEscapeUri(source)} ;
+          a <http://www.w3.org/ns/shacl#ValidationReport> ;
+          <http://www.w3.org/ns/shacl#conforms> ?conforms ;
+          <http://www.w3.org/ns/prov#wasGeneratedBy> ${sparqlEscapeUri(SERVICE_URI)} .
+        # A pointer report holds no result, so only a report that generated
+        # one can be reused.
+        FILTER NOT EXISTS {
+          ?report <http://mu.semte.ch/vocabularies/ext/reusesReport> ?reused .
+        }
+        OPTIONAL {
+          ?report <http://mu.semte.ch/vocabularies/ext/fetchFailed> ?fetchFailed .
+        }
+      }
+    }
+    LIMIT 1
+  `);
+
+  const binding = result?.results.bindings?.[0];
+  if (!binding?.report) {
+    return undefined;
+  }
+  return {
+    uri: binding.report.value,
+    conforms: binding.conforms?.value === 'true',
+    fetchFailed: binding.fetchFailed?.value === 'true',
+  };
 }

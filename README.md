@@ -44,6 +44,44 @@ Every listed resource therefore has a known type; a listed resource without
 one is a bug in the listing and fails that resource's validation with an
 error, rather than being silently skipped.
 
+#### Reusing a report for the same publication
+
+Several resources can share one `prov:wasDerivedFrom` source: a zitting's
+Agenda, Besluit and Notulen may all be derived from the same PDF. When a
+resource's source already has a report from this service, the batch does not
+fetch and validate that publication again. It writes a **pointer report** for
+the resource instead:
+
+```turtle
+<http://data.lblod.info/id/reports/<uuid>> a sh:ValidationReport ;
+  mu:uuid "<uuid>" ;
+  dct:subject <resource-sharing-the-source> ;
+  prov:wasDerivedFrom <the-shared-publication> ;
+  prov:wasGeneratedBy <SERVICE_URI> ;
+  sh:conforms false ;
+  ext:fetchFailed true ;   # carried over when the reused report failed to fetch
+  ext:reusesReport <the-report-that-holds-the-result> ;
+  dct:created "2026-12-04T10:20:30.000Z"^^xsd:dateTime .
+```
+
+The pointer carries the reused report's `sh:conforms` and fetch-failure flag,
+because those describe the shared publication, but it has **no**
+`ext:libDecisionValidationJSON`, `sh:sourceShape` or `ext:validationDurationMs`
+of its own. To read the result, follow `ext:reusesReport`. A fetch-failure
+report is reused too, so a transient fetch problem is not retried for every
+resource sharing the publication; `ext:fetchFailed` is only written on such a
+pointer (the example above), and left out for a conforming reuse.
+
+A pointer is never reused in turn, since it holds no result.
+
+> **Note:** reuse within one batch is covered too. The batch keeps only the
+> **URLs** of the publications it validated in that run, not their reports. The
+> first resource of a source listed in a batch fetches and validates the
+> publication; each later resource sharing it in the same batch gets a pointer
+> report, with the report to point at read back from the store. A report
+> offered by the listing (from an earlier run) is preferred over reading the
+> store again; both describe the same publication.
+
 Only one run happens at a time:
 
 - A cron tick that fires during a run is skipped; the next tick will pick up
@@ -130,7 +168,7 @@ Warnings and errors are always written; `[debug]` lines only when
 [debug] fetching http://example.org/a/publication.html (attempt 1/3)
 [debug] stored report http://data.lblod.info/id/reports/<uuid> for http://example.org/a
 [debug] [1/2] http://example.org/a: validated, report in 4.5s, heapUsed 85MB, external 12MB, rss 140MB
-[debug] Validated 2 resource(s): 2 validated, 0 fetch failed, 0 failed.
+[debug] Validated 2 resource(s): 2 validated, 0 fetch failed, 0 reused, 0 failed.
 ```
 
 Each stored report is logged with its URI once it has been written, so a
@@ -221,6 +259,7 @@ Every successful validation writes one resource to the reports graph:
 <http://data.lblod.info/id/reports/<uuid>> a sh:ValidationReport ;
   mu:uuid "<uuid>" ;
   dct:subject <resource-that-was-validated> ;
+  prov:wasDerivedFrom <the-publication-it-was-derived-from> ;
   prov:wasGeneratedBy <http://data.lblod.info/id/services/decision-validation> ;
   sh:conforms true^^xsd:boolean ;
   sh:sourceShape <https://data.vlaanderen.be/shacl/besluit-publicatie#DocumentShape>,
@@ -233,6 +272,10 @@ Every successful validation writes one resource to the reports graph:
 - `prov:wasGeneratedBy` is the service's own `SERVICE_URI`. It is what the
   batch looks for: only a report from this service means the resource has
   been validated.
+- `prov:wasDerivedFrom` is the publication the resource was validated from,
+  i.e. the resource's own `prov:wasDerivedFrom`. It is what lets another
+  resource sharing that publication reuse the result (see
+  [Reusing a report for the same publication](#reusing-a-report-for-the-same-publication)).
 - `sh:sourceShape` links the report to every distinct shape its subjects were
   validated against, one triple per shape. A publication usually spans several
   shapes: the bundled Notulen example matches 11. A fetch-failure report has no
@@ -274,9 +317,9 @@ npm run test:types   # typecheck the tests (the build tsconfig excludes them)
 - `test/resource.test.ts`: type inference against a dataset (type first, relation fallback, neither, missing `prov:wasDerivedFrom`).
 - `test/validation.test.ts`: flattening of a `ValidatedPublication` into the frontend's `errors` list.
 - `test/blueprints.test.ts`: the real library resolves each document type to a shape.
-- `test/reports.test.ts`: the `ext:reportJson` serialisation (SHACL dataset as Turtle, ASCII escaping) and the graph/prefixes of the stored report.
-- `test/batch-query.test.ts`: which resources the cron picks up (known type/relation, no report from this service in the reports graph, limit, reports from another service ignored).
-- `test/batch.test.ts`: the batch itself: validates one resource at a time, writes a fetch-failure report, fails a resource listed without a document type, leaves a resource without a report when validation fails, keeps going after a failure.
+- `test/reports.test.ts`: the `ext:reportJson` serialisation (SHACL dataset as Turtle, ASCII escaping), the graph/prefixes of the stored report, the source it records, and the pointer written for a reused report.
+- `test/batch-query.test.ts`: which resources the cron picks up (known type/relation, no report from this service in the reports graph, limit, reports from another service ignored, a report of the same source offered for reuse including a fetch-failure one, a pointer report not offered).
+- `test/batch.test.ts`: the batch itself: validates one resource at a time, writes a fetch-failure report, fails a resource listed without a document type, leaves a resource without a report when validation fails, keeps going after a failure, writes a pointer report instead of validating when the source was already validated, and reuses a report generated earlier in the same batch (reading it back from the store).
 - `test/fetch-retry.test.ts`: at most `maxAttempts` fetches, an interval between attempts, the last error rethrown.
 - `test/scheduler.test.ts`: one run at a time, cron ticks skipped, deltas queued and coalesced.
 - `test/app-startup.test.ts`: `RUN_ON_START` requests one run on start, and only for the value `true`.
