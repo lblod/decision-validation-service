@@ -31,3 +31,7 @@ export const FETCH_RETRY_INTERVAL_MS = readInt(
 export const SERVICE_URI =
   process.env.SERVICE_URI ??
   'http://data.lblod.info/id/services/decision-validation';
+
+// Whether to run a batch once on start, in addition to the cron. Useful to
+// catch up immediately after a deploy instead of waiting for the next tick.
+export const RUN_ON_START = process.env.RUN_ON_START === 'true';

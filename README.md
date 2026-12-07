@@ -30,6 +30,9 @@ Besides the debug endpoint below, the service validates resources on its own:
 - **On a delta** (`POST /delta`), it runs the same batch immediately. The
   delta message itself is ignored: it looks for every resource without a
   report, not just the ones in the delta.
+- **On start** (`RUN_ON_START=true`), it runs one batch as soon as the service
+  starts, instead of waiting for the first cron tick. It goes through the same
+  path as a tick, so it never runs alongside a tick that already started.
 
 The batch query looks for resources with `prov:wasDerivedFrom` and a known
 type or relation that lack a report **from this service**. Every report the
@@ -108,6 +111,7 @@ the resource without a report, so a later run tries again.
 | `FETCH_RETRY_INTERVAL_MS` | `10000` | Wait between two fetch attempts. |
 | `REPORTS_GRAPH` | `http://mu.semte.ch/graphs/validation-reports` | Graph the reports are read from and written to. |
 | `SERVICE_URI` | `http://data.lblod.info/id/services/decision-validation` | Written as `prov:wasGeneratedBy` on every report; only reports with this URI count as "already validated". |
+| `RUN_ON_START` | (unset) | Set to `true` to run one batch immediately on start, in addition to the cron. |
 | `LOG_LEVEL` | (unset) | Set to `debug` to log the progress of every run. Warnings and errors are always logged. |
 
 ### Logging
@@ -220,6 +224,7 @@ npm run test:types   # typecheck the tests (the build tsconfig excludes them)
 - `test/batch.test.ts`: the batch itself: validates one resource at a time, writes a fetch-failure report, fails a resource listed without a document type, leaves a resource without a report when validation fails, keeps going after a failure.
 - `test/fetch-retry.test.ts`: at most `maxAttempts` fetches, an interval between attempts, the last error rethrown.
 - `test/scheduler.test.ts`: one run at a time, cron ticks skipped, deltas queued and coalesced.
+- `test/app-startup.test.ts`: `RUN_ON_START` requests one run on start, and only for the value `true`.
 
 Test support lives in `test/`: `mu-stub.ts` (replaces the `mu` module) and `store.ts` (answers SPARQL over datasets, with named graphs for the reports).
 

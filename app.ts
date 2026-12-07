@@ -5,6 +5,7 @@ import { CronJob } from 'cron';
 import {
   FETCH_MAX_ATTEMPTS,
   FETCH_RETRY_INTERVAL_MS,
+  RUN_ON_START,
   VALIDATION_BATCH_SIZE,
   VALIDATION_CRON,
 } from './lib/env';
@@ -28,6 +29,13 @@ const job = CronJob.from({
   start: true,
   errorHandler: (e) => error('Validation cron failed:', e),
 });
+
+// With RUN_ON_START, catch up once right away instead of waiting for the first
+// tick. It goes through the scheduler like a cron tick, so a tick that happens
+// to fire first makes this one a no-op rather than a second run.
+if (RUN_ON_START) {
+  scheduler.requestFromCron();
+}
 
 app.get('/status', function (req, res) {
   res.send({

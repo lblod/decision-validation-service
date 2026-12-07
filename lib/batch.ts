@@ -123,8 +123,11 @@ export async function validateBatch(): Promise<void> {
   }
   debug(`validating ${resources.length} resource(s)`);
 
+  // Counted rather than collected: a report holds the parsed publication, and
+  // keeping one per resource would hold the whole batch in memory.
+  const counts = { validated: 0, fetchFailed: 0, failed: 0 };
+
   // sequentially validate each resource, trying not to overload vendors
-  const outcomes: ValidationOutcome[] = [];
   for (let index = 0; index < resources.length; index++) {
     const resource = resources[index];
     debug(`[${index + 1}/${resources.length}] ${resource.uri}`);
@@ -134,20 +137,32 @@ export async function validateBatch(): Promise<void> {
     } catch (e) {
       outcome = { uri: resource.uri, outcome: 'failed', error: e };
     }
-    if (outcome.outcome === 'failed') {
+    if (outcome.outcome === 'validated') {
+      counts.validated++;
+    } else if (outcome.outcome === 'fetch-failed') {
+      counts.fetchFailed++;
+    } else {
+      counts.failed++;
       logFailure(outcome.uri, outcome.error);
     }
     debug(
-      `[${index + 1}/${resources.length}] ${resource.uri}: ${outcome.outcome}`,
+      `[${index + 1}/${resources.length}] ${resource.uri}: ${outcome.outcome}, ` +
+        memoryMb(),
     );
-    outcomes.push(outcome);
   }
 
-  const failed = outcomes.filter((outcome) => outcome.outcome === 'failed');
   debug(
-    `Validated ${outcomes.length} resource(s): ` +
-      `${outcomes.filter((o) => o.outcome === 'validated').length} validated, ` +
-      `${outcomes.filter((o) => o.outcome === 'fetch-failed').length} fetch failed, ` +
-      `${failed.length} failed.`,
+    `Validated ${resources.length} resource(s): ` +
+      `${counts.validated} validated, ${counts.fetchFailed} fetch failed, ` +
+      `${counts.failed} failed.`,
   );
+}
+
+// Memory in MB, for the debug line after each resource. heapUsed is the JS
+// heap; external/rss catch memory the heap does not account for, such as the
+// buffers and native structures a parsed publication may use.
+function memoryMb(): string {
+  const { heapUsed, external, rss } = process.memoryUsage();
+  const mb = (bytes: number) => Math.round(bytes / 1e6);
+  return `heapUsed ${mb(heapUsed)}MB, external ${mb(external)}MB, rss ${mb(rss)}MB`;
 }

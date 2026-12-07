@@ -6,6 +6,9 @@ services:
       TZ: Europe/Brussels
       NODE_ENV: development
       ALLOW_MU_AUTH_SUDO: true
+      LOG_LEVEL: 'debug'
+      LOG_SPARQL_ALL: false
+      RUN_ON_START: true
     ports:
       - '8082:80'
       - '9225:9229'
