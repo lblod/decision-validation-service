@@ -1,0 +1,12 @@
+diff --git a/node_modules/@lblod/mu-auth-sudo/dist/auth-sudo.js b/node_modules/@lblod/mu-auth-sudo/dist/auth-sudo.js
+index 974a216..280dd67 100644
+--- a/node_modules/@lblod/mu-auth-sudo/dist/auth-sudo.js
++++ b/node_modules/@lblod/mu-auth-sudo/dist/auth-sudo.js
+@@ -83,7 +83,6 @@ async function executeRawQuery(queryString, extraHeaders = {}, connectionOptions
+         // note that URLSearchParams is used because it correctly encodes for form-urlencoded
+         const formData = new URLSearchParams();
+         formData.set("query", queryString);
+-        headers.append('Content-Length', formData.toString().length.toString());
+         let response;
+         if (connectionOptions.authUser && connectionOptions.authPassword) {
+             const client = new digest_fetch_1.default(connectionOptions.authUser, connectionOptions.authPassword, { basic: connectionOptions.authType === 'basic' });
