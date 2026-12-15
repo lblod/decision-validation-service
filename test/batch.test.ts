@@ -124,7 +124,7 @@ describe('validateBatch', () => {
 
     expect(fetchPublicationWithRetry).toHaveBeenCalledWith(
       'http://example.org/a/publication.html',
-      { maxAttempts: 2, intervalMs: 0 },
+      { maxAttempts: 2, intervalMs: 0, timeoutMs: 1000 },
     );
   });
 
@@ -193,6 +193,27 @@ describe('validateBatch', () => {
     );
     // No report was generated, so there is no duration to report.
     expect(resourceLine()).not.toContain('report in');
+  });
+
+  test('takes a timed-out fetch as a failed fetch and writes a fetch-failure report', async () => {
+    setUp([resource('http://example.org/a')]);
+    fetchPublicationWithRetry.mockRejectedValue(
+      new Error('The operation was aborted due to timeout'),
+    );
+
+    await validateBatch();
+
+    expect(storeReport).toHaveBeenCalledWith(expect.anything(), {
+      subject: 'http://example.org/a',
+      source: 'http://example.org/a/publication.html',
+      conforms: false,
+      durationMs: expect.any(Number),
+      fetchFailed: true,
+    });
+    const report = storeReport.mock.calls[0][0] as ValidationReport;
+    expect(report.errors[0].messages).toEqual([
+      'Failed to fetch the publication: The operation was aborted due to timeout',
+    ]);
   });
 
   test('validates one resource at a time, in order', async () => {

@@ -102,6 +102,49 @@ function delta(subject: string) {
   ];
 }
 
+// A delta change with one deleted subject and no insert.
+function deleteDelta(subject: string) {
+  return [
+    {
+      inserts: [],
+      deletes: [
+        {
+          subject: { type: 'uri', value: subject },
+          predicate: { type: 'uri', value: 'http://example.org/p' },
+          object: { type: 'uri', value: 'http://example.org/o' },
+        },
+      ],
+    },
+  ];
+}
+
+// A delta change with one inserted and one deleted subject.
+function insertAndDelete(inserted: string, deleted: string) {
+  return [
+    {
+      inserts: [
+        {
+          subject: { type: 'uri', value: inserted },
+          predicate: { type: 'uri', value: 'http://example.org/p' },
+          object: { type: 'uri', value: 'http://example.org/o' },
+        },
+      ],
+      deletes: [
+        {
+          subject: { type: 'uri', value: deleted },
+          predicate: { type: 'uri', value: 'http://example.org/p' },
+          object: { type: 'uri', value: 'http://example.org/o' },
+        },
+      ],
+    },
+  ];
+}
+
+// The runs' delta checks, flattened: what was handed to validateDeltaSubjects.
+function checkedSubjects(): string[] {
+  return validated.filter((entry) => entry[0] !== 'batch').flat();
+}
+
 // Lets the run that is waiting start validating.
 async function releaseRun() {
   const release = gates.shift();
@@ -158,6 +201,40 @@ describe('app startup', () => {
     await releaseRun();
 
     expect(validated).toEqual([['http://example.org/a'], ['batch']]);
+  });
+
+  test('does not check a deleted subject, only the inserted one', async () => {
+    await import('../app');
+
+    posts.get('/delta')!(
+      {
+        body: insertAndDelete(
+          'http://example.org/inserted',
+          'http://example.org/deleted',
+        ),
+      },
+      fakeResponse(),
+    );
+    await releaseRun();
+
+    // A deleted subject is gone from the store, so the lookup would find
+    // nothing for it; it is only counted in the log line.
+    expect(checkedSubjects()).toEqual(['http://example.org/inserted']);
+    expect(validated).toContainEqual(['batch']);
+  });
+
+  test('still runs the batch for a delete-only delta', async () => {
+    await import('../app');
+
+    posts.get('/delta')!(
+      { body: deleteDelta('http://example.org/deleted') },
+      fakeResponse(),
+    );
+    await releaseRun();
+
+    expect(checkedSubjects()).toEqual([]);
+    expect(validated).toEqual([[], ['batch']]);
+    expect(requests).toContain('delta');
   });
 
   test('answers a delta with 200', async () => {

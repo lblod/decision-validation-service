@@ -1,6 +1,6 @@
 # decision-validation-service
 
-Validates a decision publication against the SHACL profile of its document type, and returns a report in the same shape the frontend validation tool consumes.
+Validates a document containing RDFa annotations against the SHACL profile of its document type with [`@lblod/lib-decision-validation`](https://www.npmjs.com/package/@lblod/lib-decision-validation), and saves the result as a SHACL report (`sh:ValidationReport`), similar to `shacl-data-validation-service`.
 
 ## How it works
 
@@ -23,20 +23,31 @@ Type inference:
 
 Besides the debug endpoint below, the service validates resources on its own:
 
-- **On a cron** (`VALIDATION_CRON`), it validates every resource that has a
+- **On a cron** (`CRON_PATTERN`), it validates every resource that has a
   `prov:wasDerivedFrom`, a known document type or a known relation, and no
   report in the reports graph yet. It handles at most `VALIDATION_BATCH_SIZE`
   resources per run, newest first: the batch is ordered by the document's
   `dct:created` or, for a resource found through a relation, its zitting's
   `besluit:geplandeStart`. Resources without a date come after all dated ones,
   so the limit drops them first.
-- **On a delta** (`POST /delta`), it records the subjects the delta inserted
-  or deleted in a set, then runs. Every run first checks the subjects waiting
-  in that set (see [Delta subjects](#delta-subjects)) and then runs the normal
-  batch immediately.
+- **On a delta** (`POST /delta`), it records the subjects the delta inserted in
+  a set, then runs. Every run first checks the subjects waiting in that set
+  (see [Delta subjects](#delta-subjects)) and then runs the normal batch
+  immediately.
 - **On start** (`RUN_ON_START=true`), it runs one batch as soon as the service
   starts, instead of waiting for the first cron tick. It goes through the same
   path as a tick, so it never runs alongside a tick that already started.
+
+#### Why not validate everything in one batch?
+
+The delta check runs before the normal batch in the same run, so a recent change
+is handled first: a resource whose delta just arrived is validated before the
+run looks at older resources that have no report yet. Validating everything in
+one go would put the delta behind up to `VALIDATION_BATCH_SIZE` resources, and
+since publications are fetched one at a time (see [Logging](#logging)), a large
+batch takes proportionally long. Deltas would then wait for the whole batch
+instead of being at the front of it. The cron still catches up on everything
+that has no report yet, `VALIDATION_BATCH_SIZE` resources per tick.
 
 The batch query looks for resources with `prov:wasDerivedFrom` and a known
 type or relation that lack a report **from this service**. Every report the
@@ -50,11 +61,15 @@ error, rather than being silently skipped.
 
 #### Delta subjects
 
-`POST /delta` takes the subject of every triple the message inserts or
-deletes, discarding the predicate and object and skipping blank nodes, and adds
-them to a set. A run first validates the subjects that are waiting in that set,
-before it looks for every resource without a report. The set is emptied at the
-start of the run, so a subject is checked once per arrival.
+`POST /delta` takes the subject of every triple the message inserts, discarding
+the predicate and object and skipping blank nodes, and adds them to a set. The
+deleted subjects are only counted in the log, not added: a subject a delta
+deleted is gone from the store, so a lookup for it would find nothing. Deltas
+rarely lead to a validation through their deletes, and skipping them keeps a
+large delete delta from costing a query per lookup batch. A run first validates
+the subjects that are waiting in the set, before it looks for every resource
+without a report. The set is emptied at the start of the run, so a subject is
+checked once per arrival.
 
 A delta can carry a large set of URIs, and one `VALUES` clause holding all of
 them can become too large for the triplestore. The set is therefore looked up
@@ -167,13 +182,25 @@ Only one run happens at a time:
 ### Fetch errors
 
 Fetching the publication is attempted up to `FETCH_MAX_ATTEMPTS` times, with
-`FETCH_RETRY_INTERVAL_MS` between attempts. When every attempt fails, the
-service still writes a report, stating the fetch failed: it is a
-`sh:ValidationReport` with `sh:conforms false` and `ext:fetchFailed true`,
+`FETCH_RETRY_INTERVAL_MS` between attempts. A single attempt is bounded by
+`FETCH_TIMEOUT_MS`: the library's `fetchDocument` aborts a publication that does
+not answer within it, also while the response body is read, and fails that
+attempt, so the next one starts after the interval. Without the timeout a
+publication that never answers would keep the fetch pending forever, and since
+only one run happens at a time, that would stop the cron and every delta behind
+it. The same timeout bounds the library's fetches of the LBLOD URIs it
+dereferences to enrich a publication (bestuursorganen, bestuurseenheden) when
+it validates. When every attempt fails, the service still writes a
+report, stating the fetch failed: it is a `sh:ValidationReport` with
+`sh:conforms false` and `ext:fetchFailed true`,
 whose `ext:libDecisionValidationJSON` holds `{ res, errors }` with the error as
 the only entry (no publication was parsed, so there is no `res.shaclReport`).
 It is stored like any other report, so since the resource now has a report, it
 is not picked up again.
+
+Each error in `errors` carries the class of the failing subject, and its
+`shape`: the URI of the property shape for an error about a property, the node
+shape otherwise, and none when the shape is a blank node.
 
 Any other error (validation itself, storing the report) is logged and leaves
 the resource without a report, so a later run tries again.
@@ -182,16 +209,23 @@ the resource without a report, so a later run tries again.
 
 | Variable                  | Default                                                  | Meaning                                                                                                                                    |
 | ------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `VALIDATION_CRON`         | `*/5 * * * *`                                            | When to validate a batch of resources without a report.                                                                                    |
+| `CRON_PATTERN`            | `*/5 * * * *`                                            | When to validate a batch of resources without a report.                                                                                    |
 | `VALIDATION_BATCH_SIZE`   | `100`                                                    | Maximum resources per run, and how many are processed at the same time.                                                                    |
 | `SUBJECT_LOOKUP_BATCH_SIZE` | `20`                                                   | How many of a delta's subjects are looked up per query. Lower it if the triplestore rejects the lookup query as too large.                 |
 | `FETCH_MAX_ATTEMPTS`      | `3`                                                      | Fetch attempts per publication before a fetch-failure report is written.                                                                   |
 | `FETCH_RETRY_INTERVAL_MS` | `10000`                                                  | Wait between two fetch attempts.                                                                                                           |
+| `FETCH_TIMEOUT_MS`        | `60000`                                                  | How long one fetch attempt may take before it is aborted and counted as failed.                                                            |
 | `REPORTS_GRAPH`           | `http://mu.semte.ch/graphs/validation-reports`           | Graph the reports are read from and written to.                                                                                            |
-| `SERVICE_URI`             | `http://data.lblod.info/id/services/decision-validation` | Written as `prov:wasGeneratedBy` on every report; only reports with this URI count as "already validated".                                 |
+| `SERVICE_TAG`             | the version in `package.json`                            | The tag of the image being deployed. Must equal the package version, or the service refuses to start; it is part of `SERVICE_URI`.         |
+| `SERVICE_URI`             | `http://mu.semte.ch/services/decision-validation-service/<SERVICE_TAG>` | Written as `prov:wasGeneratedBy` on every report; only reports with this URI count as "already validated".                 |
 | `RUN_ON_START`            | (unset)                                                  | Set to `true` to run one batch immediately on start, in addition to the cron.                                                              |
 | `STORE_ON_VALIDATE`       | (unset)                                                  | Set to `true` to make the `/validate` endpoint store the report it returns. Off by default; a stored report counts as "already validated". |
 | `LOG_LEVEL`               | (unset)                                                  | Set to `debug` to log the progress of every run. Warnings and errors are always logged.                                                    |
+
+`SERVICE_TAG` is the build check: a deploy that sets it to something other than
+the `package.json` version fails on start, so a mistyped or forgotten tag is
+caught instead of a report being written under a tag that does not exist. Leave
+it unset in development, where it defaults to the package version.
 
 ### Logging
 
@@ -278,10 +312,12 @@ publication that could not be fetched fails the request in either case.
 ### `POST /delta`
 
 Receives a delta-notifier message: an array of `{ inserts, deletes }` changes,
-each a list of triples. The subject of every triple is added to the set that a
-run checks before its normal batch (see [Delta subjects](#delta-subjects)), and
-a run is started or queued. It answers `200` regardless of what the subjects
-become: the work happens on the run, whose progress is in the log.
+each a list of triples. The subject of every inserted triple is added to the set
+that a run checks before its normal batch (see
+[Delta subjects](#delta-subjects)), and a run is started or queued. The deleted
+subjects are only counted, since a deleted subject is not something that can be
+validated. It answers `200` regardless of what the subjects become: the work
+happens on the run, whose progress is in the log.
 
 > [!WARNING]
 > **Warning: with `STORE_ON_VALIDATE=true`, every call writes a new report.**
@@ -309,32 +345,26 @@ Every successful validation writes one resource to the reports graph:
   mu:uuid "<uuid>" ;
   dct:subject <resource-that-was-validated> ;
   prov:wasDerivedFrom <the-publication-it-was-derived-from> ;
-  prov:wasGeneratedBy <http://data.lblod.info/id/services/decision-validation> ;
+  prov:wasGeneratedBy <http://mu.semte.ch/services/decision-validation-service/0.0.1> ;
   sh:conforms true^^xsd:boolean ;
-  sh:sourceShape <https://data.vlaanderen.be/shacl/besluit-publicatie#DocumentShape>,
-                 <https://data.vlaanderen.be/shacl/besluit-publicatie#ZittingShape> ;
   ext:validationDurationMs 4520^^xsd:integer ;
   dct:created "2026-12-04T10:20:30.000Z"^^xsd:dateTime ;
   ext:libDecisionValidationJSON "<json of the report>" .
 ```
 
-- `prov:wasGeneratedBy` is the service's own `SERVICE_URI`. It is what the
-  batch looks for: only a report from this service means the resource has
-  been validated.
+- `prov:wasGeneratedBy` is the service's own `SERVICE_URI`, which ends in the
+  `SERVICE_TAG` of the build that wrote the report, so provenance of a report
+  can be traced to a version. It is what the batch looks for: only a report
+  from this service means the resource has been validated.
 - `prov:wasDerivedFrom` is the publication the resource was validated from,
   i.e. the resource's own `prov:wasDerivedFrom`. It is what lets another
   resource sharing that publication reuse the result (see
   [Reusing a report for the same publication](#reusing-a-report-for-the-same-publication)).
-- `sh:sourceShape` links the report to every distinct shape its subjects were
-  validated against, one triple per shape. A publication usually spans several
-  shapes: the bundled Notulen example matches 11. A fetch-failure report has no
-  shapes, so the predicate is left out.
 - `ext:validationDurationMs` is how long generating the report took, in whole
   milliseconds: fetching the publication (including its retries) and
   validating it. Storing the report is not part of it, because the duration is
   written with the report. `/validate` additionally includes its resource
   lookup query. The value is the same one the debug log shows.
-
 - `dct:subject` is the `uri` that was passed to `/validate`, and the resource
   the batch validated.
 - `sh:conforms` is `true` when the flattened `errors` list is empty.
@@ -343,11 +373,14 @@ Every successful validation writes one resource to the reports graph:
 - `ext:libDecisionValidationJSON` holds the report's `{ res, errors }` object,
   written with `sparqlEscapeString`. The SHACL report and the per-property
   `example` HTML are only returned by `/validate` when asked for; a stored
-  report never includes them, so the JSON stays small.
+  report never includes them, so the JSON stays small. Every error in it also
+  names the `class` and, when known, the `shape` of the subject it is about, so
+  the shape is not written as `sh:sourceShape` on the report.
 
 The graph defaults to `http://mu.semte.ch/graphs/validation-reports` and can
 be overridden with the `REPORTS_GRAPH` environment variable. The service's own
-URI defaults to `http://data.lblod.info/id/services/decision-validation` and
+URI defaults to
+`http://mu.semte.ch/services/decision-validation-service/<SERVICE_TAG>` and
 can be overridden with `SERVICE_URI`. Reads (resource
 type/`prov:wasDerivedFrom`) and the report write both go through
 `@lblod/mu-auth-sudo`.
@@ -356,7 +389,8 @@ type/`prov:wasDerivedFrom`) and the report write both go through
 
 The tests run offline: the triplestore is replaced by an in-memory RDF dataset
 that answers the service's real SPARQL, and the validation library's network
-calls are mocked. The shape blueprints are read from the package.
+calls are mocked. The library owns the fetch timeout and covers it in its own
+tests. The shape blueprints are read from the package.
 
 ```bash
 npm test
@@ -364,17 +398,18 @@ npm run test:types   # typecheck the tests (the build tsconfig excludes them)
 ```
 
 - `test/resource.test.ts`: type inference against a dataset (type first, relation fallback, neither, missing `prov:wasDerivedFrom`).
-- `test/validation.test.ts`: flattening of a `ValidatedPublication` into the frontend's `errors` list.
+- `test/validation.test.ts`: flattening of a `ValidatedPublication` into the frontend's `errors` list, with the class of the subject each error is about and the shape: the property shape for a property error, the node shape otherwise, and none without one.
 - `test/blueprints.test.ts`: the real library resolves each document type to a shape.
-- `test/reports.test.ts`: the `ext:reportJson` serialisation (SHACL dataset as Turtle, ASCII escaping), the graph/prefixes of the stored report, the source it records, and the pointer written for a reused report.
+- `test/reports.test.ts`: the `ext:reportJson` serialisation (SHACL dataset as Turtle, ASCII escaping), the graph/prefixes of the stored report, the source it records, that no `sh:sourceShape` is written, and the pointer written for a reused report.
 - `test/batch-query.test.ts`: which resources the cron picks up (known type/relation, no report from this service in the reports graph, limit, reports from another service ignored, a report of the same source offered for reuse including a fetch-failure one, a pointer report not offered) and in which order (newest `dct:created`/`geplandeStart` first, undated last, the newest kept under the limit, the delta listing left in its own order).
 - `test/delta-subjects-query.test.ts`: the same query limited to a list of subjects (only listed subjects, its subjects in one `VALUES` clause, unknown subjects and subjects with a report left out, a report of the same source offered for reuse).
 - `test/batch.test.ts`: the batch itself: validates one resource at a time, writes a fetch-failure report, fails a resource listed without a document type, leaves a resource without a report when validation fails, keeps going after a failure, writes a pointer report instead of validating when the source was already validated, and reuses a report generated earlier in the same batch (reading it back from the store). Also the delta check: nothing without subjects, only the subjects that need a report, no failing of a subject without a type, and the subjects looked up `SUBJECT_LOOKUP_BATCH_SIZE` at a time.
 - `test/delta.test.ts`: reading a delta message: the subjects of the inserts and deletes, deduplicated, predicates, objects and blank nodes left out, the expanded `@id` form, a body that is not a change list.
 - `test/pending.test.ts`: the set of subjects waiting to be checked: every arrival kept, duplicates kept once, taking empties it, a subject arriving during a run waits for the next.
-- `test/fetch-retry.test.ts`: at most `maxAttempts` fetches, an interval between attempts, the last error rethrown.
+- `test/fetch-retry.test.ts`: the retry policy: the library's `fetchDocument` with the configured timeout, at most `maxAttempts` fetches, an interval between attempts, the last error rethrown, a timed-out attempt retried.
+- `test/version.test.ts`: the service tag: it defaults to the package version, a mismatched tag refuses to load, and it is part of `SERVICE_URI`.
 - `test/scheduler.test.ts`: one run at a time, cron ticks skipped, deltas queued and coalesced.
-- `test/app-startup.test.ts`: `RUN_ON_START` requests one run on start, and only for the value `true`; a run checks the delta subjects before the batch, a delta is answered with `200`, a subject arriving during a run is checked by the run after it, and a failed read puts its subjects back.
+- `test/app-startup.test.ts`: `RUN_ON_START` requests one run on start, and only for the value `true`; a run checks the delta subjects before the batch, a delta is answered with `200`, a deleted subject is not checked, a subject arriving during a run is checked by the run after it, and a failed read puts its subjects back.
 
 Test support lives in `test/`: `mu-stub.ts` (replaces the `mu` module) and `store.ts` (answers SPARQL over datasets, with named graphs for the reports).
 

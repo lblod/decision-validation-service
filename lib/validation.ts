@@ -24,6 +24,14 @@ export type ValidationError = {
   url: string;
   path: string;
   messages: string[];
+  // The class the failing subject belongs to. A missing class is reported for
+  // the class itself, so that is the class it carries.
+  class?: string;
+  // The shape the failing subject was validated against: the property shape's
+  // URI for an error about a property, the subject's node shape otherwise.
+  // Absent when the shape is a blank node or the error is about the report as
+  // a whole (a maturity error, an undereferenced mandataris).
+  shape?: string;
 };
 
 // The report the frontend consumes: the raw ValidatedPublication plus the
@@ -42,13 +50,20 @@ const DOCUMENT_CLASS_URI = 'http://xmlns.com/foaf/0.1/Document';
    - documentType: the type whose shape to validate against
    - options.includeShapes: also return the SHACL report, as Turtle
    - options.includeExamples: keep the per-property example HTML
+   - options.fetchTimeoutMs: how long the library's fetch of each LBLOD URI it
+     dereferences to enrich the publication (bestuursorganen, bestuurseenheden)
+     may take before it fails with a TimeoutError
    returns:
    - the same { res, errors } object the frontend builds
 */
 export async function validateDocumentType(
   document: Bindings[],
   documentType: DocumentType,
-  options: { includeShapes?: boolean; includeExamples?: boolean } = {},
+  options: {
+    includeShapes?: boolean;
+    includeExamples?: boolean;
+    fetchTimeoutMs?: number;
+  } = {},
 ): Promise<ValidationReport> {
   const blueprint = await getBlueprintOfDocumentType(documentType);
   const example = getExampleOfDocumentType(documentType);
@@ -59,6 +74,7 @@ export async function validateDocumentType(
     undefined,
     {
       includeRdfReport: options.includeShapes,
+      fetchTimeout: options.fetchTimeoutMs,
     },
   );
   const res = options.includeExamples ? validated : withoutExamples(validated);
@@ -102,22 +118,33 @@ function withoutSubjectExamples(subject: ValidatedSubject): ValidatedSubject {
   return { ...subject, properties };
 }
 
-/* Downloads and parses a publication's RDFa.
+/* Downloads and parses a publication's RDFa. The library bounds the attempt
+   with the timeout, including while the response body is read, and throws an
+   error named TimeoutError when it expires; a publication that never answers
+   would otherwise keep the fetch pending forever, and since only one run is
+   allowed at a time, that would stop the cron and every delta too.
    param:
    - url: the URL prov:wasDerivedFrom pointed at
+   - timeoutMs: how long the fetch may take before it is aborted
    returns:
    - the publication as Comunica bindings
+   throws:
+   - when the fetch fails or the timeout expires
 */
-export async function fetchPublication(url: string): Promise<Bindings[]> {
-  return fetchDocument(url);
+export async function fetchPublication(
+  url: string,
+  timeoutMs: number,
+): Promise<Bindings[]> {
+  return fetchDocument(url, undefined, { timeout: timeoutMs });
 }
 
-/* Downloads a publication, retrying a failed fetch. Only fetching is retried;
-   the caller validates the result.
+/* Downloads a publication, retrying a failed or timed-out fetch. Only fetching
+   is retried; the caller validates the result.
    param:
    - url: the URL prov:wasDerivedFrom pointed at
    - options.maxAttempts: total number of attempts (at least 1)
    - options.intervalMs: wait before each retry
+   - options.timeoutMs: how long one attempt may take
    returns:
    - the publication as Comunica bindings
    throws:
@@ -125,13 +152,13 @@ export async function fetchPublication(url: string): Promise<Bindings[]> {
 */
 export async function fetchPublicationWithRetry(
   url: string,
-  options: { maxAttempts: number; intervalMs: number },
+  options: { maxAttempts: number; intervalMs: number; timeoutMs: number },
 ): Promise<Bindings[]> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= options.maxAttempts; attempt++) {
     try {
       debug(`fetching ${url} (attempt ${attempt}/${options.maxAttempts})`);
-      return await fetchPublication(url);
+      return await fetchPublication(url, options.timeoutMs);
     } catch (e) {
       lastError = e;
       error(
@@ -244,6 +271,7 @@ function getErrorsFromMaturityLevel(
           url: `#validationBlock-${classIndex + 1}`,
           path: `${res.classes[classIndex]?.className ?? missingClass} ${maturityLevelString}`,
           messages: ['Klasse niet gevonden'],
+          class: missingClass,
         });
       }
     });
@@ -256,6 +284,7 @@ function getErrorsFromMaturityLevel(
           url: `#validationBlock-${classIndex + 1}`,
           path: `${res.classes[classIndex]?.className ?? missing.targetClass} ${maturityLevelString}`,
           messages: ['Optionele eigenschap werd nergens gebruikt.'],
+          class: missing.targetClass,
         });
       }
     });
@@ -272,12 +301,27 @@ function getErrorsFromMaturityLevel(
   return errors;
 }
 
-/* Flattens a ValidatedPublication into the errors list the frontend shows.
+/* The class and shape an error carries, spread into the error.
+   The shape is the property's shape when the error is about a property (its
+   usedShape, the property shape's URI), otherwise the subject's (its node
+   shape). A shape is only written when it exists: a shape that is a blank node
+   gets none, since its label changes with every validation. Absent values are
+   left out rather than written as undefined, which would show up in the stored
+   JSON.
    param:
-   - res: the validation result
+   - subject: the validated subject the error belongs to
+   - property: the validated property the error is about, if any
    returns:
-   - the list of { url, path, messages } entries
+   - { class, shape? }
 */
+function classAndShape(
+  subject: ValidatedSubject,
+  property?: ValidatedProperty,
+): Pick<ValidationError, 'class' | 'shape'> {
+  const shape = property?.usedShape ?? subject.usedShape;
+  return shape ? { class: subject.class, shape } : { class: subject.class };
+}
+
 function buildErrors(res: ValidatedPublication): ValidationError[] {
   const indexOfUri = createIndexOfUri(res);
   let errors: ValidationError[] = [];
@@ -285,6 +329,8 @@ function buildErrors(res: ValidatedPublication): ValidationError[] {
   res.classes.forEach((obj, classIndex) => {
     if (hasCompliantDocument(obj)) return;
     obj.objects.forEach((object, objectIndex) => {
+      // An error on the subject itself is about its node shape.
+      const subject = classAndShape(object);
       object.sparqlValidationResults?.forEach((sparqlResult) => {
         const localName = getLocalName(sparqlResult.resultPath);
         const maturityLevelString = sparqlResult.maturityLevel
@@ -294,10 +340,13 @@ function buildErrors(res: ValidatedPublication): ValidationError[] {
           url: `#validationBlock-${classIndex + 1}-${objectIndex + 1}`,
           path: `${object.className} ${indexOfUri.get(object.uri)} > ${localName} ${maturityLevelString}`,
           messages: [sparqlResult.resultMessage],
+          ...subject,
         });
       });
       object.properties.forEach((property, propertyIndex) => {
         const newProperty = property as ValidatedProperty;
+        // An error about a property is about its property shape.
+        const propertySubject = classAndShape(object, newProperty);
         let url = `#validationBlock-${classIndex + 1}-${objectIndex + 1}-${propertyIndex + 1}`;
         if (!newProperty.valid) {
           if (obj.count === 1) {
@@ -314,6 +363,7 @@ function buildErrors(res: ValidatedPublication): ValidationError[] {
               newProperty.actualCount,
               newProperty.maxCount,
             ),
+            ...propertySubject,
           });
         }
         newProperty.sparqlValidationResults?.forEach((sparqlResult) => {
@@ -324,6 +374,7 @@ function buildErrors(res: ValidatedPublication): ValidationError[] {
             url,
             path: `${object.className} ${indexOfUri.get(object.uri)} > ${property.name} ${maturityLevelString}`,
             messages: [sparqlResult.resultMessage],
+            ...propertySubject,
           });
         });
       });

@@ -64,13 +64,18 @@ function property(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function object(uri: string, properties: unknown[]) {
+function object(
+  uri: string,
+  properties: unknown[],
+  overrides: Record<string, unknown> = {},
+) {
   return {
     uri,
     class: DOCUMENT,
     className: 'Document',
     totalCount: properties.length,
     properties,
+    ...overrides,
   };
 }
 
@@ -108,6 +113,7 @@ describe('validateDocumentType', () => {
         url: '#validationBlock-1-1',
         path: 'Document 1 > publicatiedatum ',
         messages: ['Waarde niet gevonden'],
+        class: DOCUMENT,
       },
     ]);
   });
@@ -206,7 +212,163 @@ describe('validateDocumentType', () => {
       url: '#validationBlock-1-1',
       path: 'Document 1 > path ',
       messages: ['Objectfout'],
+      class: DOCUMENT,
     });
+  });
+
+  test('names the class and shape of the subject an error is about', async () => {
+    const DOCUMENT_SHAPE =
+      'https://data.vlaanderen.be/shacl/besluit-publicatie#DocumentShape';
+    validatePublication.mockResolvedValue({
+      classes: [
+        documentCollection([
+          object(
+            'http://example.org/doc',
+            [
+              property({
+                name: 'title',
+                value: [''],
+                actualCount: 0,
+                valid: false,
+              }),
+            ],
+            { usedShape: DOCUMENT_SHAPE },
+          ),
+        ]),
+      ],
+      maturity: 'Niveau 0',
+    });
+
+    const { errors } = await validateDocumentType([], 'Notulen');
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({
+      path: 'Document 1 > title ',
+      class: DOCUMENT,
+      shape: DOCUMENT_SHAPE,
+    });
+  });
+
+  test('leaves the shape out of a subject without one', async () => {
+    validatePublication.mockResolvedValue({
+      classes: [
+        documentCollection([
+          object('http://example.org/doc', [
+            property({
+              name: 'title',
+              value: [''],
+              actualCount: 0,
+              valid: false,
+            }),
+          ]),
+        ]),
+      ],
+      maturity: 'Niveau 0',
+    });
+
+    const { errors } = await validateDocumentType([], 'Notulen');
+
+    expect(errors[0]).not.toHaveProperty('shape');
+  });
+
+  test('names the property shape of a property error', async () => {
+    const DOCUMENT_SHAPE =
+      'https://data.vlaanderen.be/shacl/besluit-publicatie#DocumentShape';
+    const TITLE_PROPERTY_SHAPE =
+      'https://data.vlaanderen.be/shacl/besluit-publicatie#DocumentShape-title';
+    validatePublication.mockResolvedValue({
+      classes: [
+        documentCollection([
+          object(
+            'http://example.org/doc',
+            [
+              property({
+                name: 'title',
+                value: [''],
+                actualCount: 0,
+                valid: false,
+                usedShape: TITLE_PROPERTY_SHAPE,
+              }),
+            ],
+            { usedShape: DOCUMENT_SHAPE },
+          ),
+        ]),
+      ],
+      maturity: 'Niveau 0',
+    });
+
+    const { errors } = await validateDocumentType([], 'Notulen');
+
+    // The property shape is more precise than the subject's node shape.
+    expect(errors[0].shape).toBe(TITLE_PROPERTY_SHAPE);
+  });
+
+  test('names the node shape of an error on the subject itself', async () => {
+    const DOCUMENT_SHAPE =
+      'https://data.vlaanderen.be/shacl/besluit-publicatie#DocumentShape';
+    validatePublication.mockResolvedValue({
+      classes: [
+        documentCollection([
+          {
+            ...object('http://example.org/doc', []),
+            usedShape: DOCUMENT_SHAPE,
+            sparqlValidationResults: [
+              {
+                resultMessage: 'Objectfout',
+                resultPath: 'http://example.org/path',
+              },
+            ],
+          },
+        ]),
+      ],
+      maturity: 'Niveau 0',
+    });
+
+    const { errors } = await validateDocumentType([], 'Notulen');
+
+    // There is no property to take a property shape from.
+    expect(errors[0].shape).toBe(DOCUMENT_SHAPE);
+  });
+
+  test('falls back to the node shape for a property without one', async () => {
+    const DOCUMENT_SHAPE =
+      'https://data.vlaanderen.be/shacl/besluit-publicatie#DocumentShape';
+    validatePublication.mockResolvedValue({
+      classes: [
+        documentCollection([
+          object(
+            'http://example.org/doc',
+            [
+              property({
+                name: 'title',
+                value: [''],
+                actualCount: 0,
+                valid: false,
+                // No usedShape: a blank node property shape gets none.
+              }),
+            ],
+            { usedShape: DOCUMENT_SHAPE },
+          ),
+        ]),
+      ],
+      maturity: 'Niveau 0',
+    });
+
+    const { errors } = await validateDocumentType([], 'Notulen');
+
+    expect(errors[0].shape).toBe(DOCUMENT_SHAPE);
+  });
+
+  test('passes the fetch timeout to the library', async () => {
+    validatePublication.mockResolvedValue({
+      classes: [],
+      maturity: 'Niveau 0',
+    });
+
+    await validateDocumentType([], 'Agenda', { fetchTimeoutMs: 30_000 });
+
+    // The library dereferences LBLOD URIs itself; it has to be bounded too.
+    expect(validatePublication.mock.lastCall?.[4]?.fetchTimeout).toBe(30_000);
   });
 
   test('skips a compliant document collection', async () => {
@@ -261,7 +423,29 @@ describe('validateDocumentType', () => {
       url: '#validationBlock-1',
       path: 'Thing (Maturiteit: Niveau 1)',
       messages: ['Klasse niet gevonden'],
+      class: 'http://example.org/Thing',
     });
+  });
+
+  test('leaves the class and shape out of a mandataris error', async () => {
+    validatePublication.mockResolvedValue({
+      classes: [],
+      maturity: 'Niveau 0',
+      maturityLevelReport: {
+        maturityLevel1Report: {
+          maturityLevel: 'Niveau 1',
+          missingClasses: [],
+          missingOptionalProperties: [],
+          mandatarissenThatAreNotDereferenced: ['http://example.org/bad'],
+        },
+      },
+    });
+
+    const { errors } = await validateDocumentType([], 'Notulen');
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).not.toHaveProperty('class');
+    expect(errors[0]).not.toHaveProperty('shape');
   });
 
   test('returns both the raw res and the errors list', async () => {

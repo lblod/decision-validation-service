@@ -9,6 +9,7 @@
   "devDependencies": {
     "@comunica/query-sparql-rdfjs-lite": "^5.5.1",
     "@comunica/types": "^5.5.1",
+    "@types/n3": "^1.26.6",
     "@types/node": "^26.6.11",
     "@types/rdf-ext": "^2.5.2",
     "@typescript-eslint/eslint-plugin": "^8.74.0",
@@ -31,7 +32,7 @@
     "test:types": "tsc --noEmit --skipLibCheck -p tsconfig.test.json"
   },
   "dependencies": {
-    "@lblod/lib-decision-validation": "^1.1.1",
+    "@lblod/lib-decision-validation": "^1.1.2",
     "@lblod/mu-auth-sudo": "^1.1.0",
     "body-parser": "^2.4.0",
     "cron": "^4.4.2",

@@ -1,6 +1,7 @@
 import {
   FETCH_MAX_ATTEMPTS,
   FETCH_RETRY_INTERVAL_MS,
+  FETCH_TIMEOUT_MS,
   SUBJECT_LOOKUP_BATCH_SIZE,
   VALIDATION_BATCH_SIZE,
 } from './env';
@@ -52,11 +53,13 @@ async function timeReportGeneration<T>(
   return { result, durationMs: performance.now() - start };
 }
 
-// Downloads and parses a publication, retrying a failed fetch as configured.
+// Downloads and parses a publication, retrying a failed or timed-out fetch as
+// configured.
 function fetchWithConfiguredRetries(url: string): Promise<Bindings[]> {
   return fetchPublicationWithRetry(url, {
     maxAttempts: FETCH_MAX_ATTEMPTS,
     intervalMs: FETCH_RETRY_INTERVAL_MS,
+    timeoutMs: FETCH_TIMEOUT_MS,
   });
 }
 
@@ -183,6 +186,7 @@ async function fetchAndValidate(
   const report = await validateDocumentType(
     document,
     info.type as DocumentType,
+    { fetchTimeoutMs: FETCH_TIMEOUT_MS },
   );
   return { report, fetchFailed: false };
 }

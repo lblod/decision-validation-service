@@ -4,12 +4,13 @@ import bodyParser from 'body-parser';
 import { app, errorHandler } from 'mu';
 import { CronJob } from 'cron';
 import {
+  CRON_PATTERN,
   FETCH_MAX_ATTEMPTS,
   FETCH_RETRY_INTERVAL_MS,
+  FETCH_TIMEOUT_MS,
   RUN_ON_START,
   STORE_ON_VALIDATE,
   VALIDATION_BATCH_SIZE,
-  VALIDATION_CRON,
 } from './lib/env';
 import { validateBatch, validateDeltaSubjects } from './lib/batch';
 import { readDeltaSubjects } from './lib/delta';
@@ -54,7 +55,7 @@ const scheduler = new ValidationScheduler(runValidation);
 /* The cron that validates every resource that has no report yet, one batch
    per tick. A tick that fires while a run is in progress is skipped. */
 const job = CronJob.from({
-  cronTime: VALIDATION_CRON,
+  cronTime: CRON_PATTERN,
   onTick: () => scheduler.requestFromCron(),
   start: true,
   errorHandler: (e) => error('Validation cron failed:', e),
@@ -110,10 +111,12 @@ app.get('/validate', async function (req, res, next) {
     const document = await fetchPublicationWithRetry(info.derivedFrom, {
       maxAttempts: FETCH_MAX_ATTEMPTS,
       intervalMs: FETCH_RETRY_INTERVAL_MS,
+      timeoutMs: FETCH_TIMEOUT_MS,
     });
     const report = await validateDocumentType(document, info.type, {
       includeShapes: req.query.includeShapes === 'true',
       includeExamples: req.query.includeExamples === 'true',
+      fetchTimeoutMs: FETCH_TIMEOUT_MS,
     });
     const durationMs = performance.now() - start;
 
@@ -142,15 +145,17 @@ app.get('/validate', async function (req, res, next) {
   }
 });
 
-/* Records the subjects a delta named and triggers a validation run. The run
+/* Records the subjects a delta inserted and triggers a validation run. The run
    checks those subjects before it looks for every resource without a report.
    A subject that arrives during a run is added to the set: if that run has not
    read the set yet, it picks the subject up; otherwise the run queued after it
-   does. */
+   does.
+   Deleted subjects are only counted: a subject a delta deleted is gone from the
+   store, so the lookup would find nothing for it. It is left out rather than
+   looked up, so a large delete delta costs no queries. */
 app.post('/delta', bodyParser.json({ limit: '50mb' }), function (req, res) {
   const { inserts, deletes } = readDeltaSubjects(req.body);
   pending.add(inserts);
-  pending.add(deletes);
   debug(
     `delta: ${inserts.length} inserted and ${deletes.length} deleted subject(s), ` +
       `${pending.size} waiting to be checked`,
@@ -163,8 +168,9 @@ app.use(errorHandler);
 
 console.log(
   `Validating up to ${VALIDATION_BATCH_SIZE} resource(s) every run, ` +
-    `cron "${VALIDATION_CRON}", fetching a publication up to ` +
+    `cron "${CRON_PATTERN}", fetching a publication up to ` +
     `${FETCH_MAX_ATTEMPTS} time(s) with ${FETCH_RETRY_INTERVAL_MS}ms between attempts ` +
+    `and a ${FETCH_TIMEOUT_MS}ms timeout ` +
     '(set LOG_LEVEL=debug for progress).',
 );
 

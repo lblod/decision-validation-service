@@ -230,7 +230,7 @@ describe('storeReport', () => {
     logSpy.mockRestore();
   });
 
-  test('links the report to each distinct shape it used', async () => {
+  test('does not write sh:sourceShape, since each error names its shape', async () => {
     updateSudo.mockClear();
     await storeReport(reportWithShapes(), {
       subject: SUBJECT,
@@ -239,10 +239,10 @@ describe('storeReport', () => {
     });
 
     const text = updateSudo.mock.calls[0][0];
-    // The two subjects sharing DocumentShape yield one triple.
-    expect(text).toContain(`<${SHACL}sourceShape> <${DOCUMENT_SHAPE}>`);
-    expect(text).toContain(', <' + AGENDAPUNT_SHAPE + '> ;');
-    expect(text.match(/shacl#sourceShape/g)).toHaveLength(1);
+    // The JSON keeps each subject's usedShape; only the triple is gone.
+    const json = text.slice(text.indexOf('libDecisionValidationJSON'));
+    expect(json).not.toContain(`<${SHACL}sourceShape>`);
+    expect(text).not.toContain(`<${SHACL}sourceShape>`);
   });
 
   test('leaves sh:sourceShape out of a fetch-failure report', async () => {
