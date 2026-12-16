@@ -29,6 +29,27 @@ function report(): ValidationReport {
     errors: [
       { url: '#validationBlock-1', path: 'Document > titel', messages: ['x'] },
     ],
+    summary: {
+      documentType: 'Notulen',
+      maturity: 'Niveau 0',
+      shapes: {
+        'http://example.org/shapes/titel': {
+          class: 'http://xmlns.com/foaf/0.1/Document',
+          className: 'Document',
+          property: 'titel',
+          path: 'http://purl.org/dc/terms/title',
+          maturityLevel: 'Niveau 1',
+        },
+      },
+      valid: [],
+      errors: [
+        {
+          message: 'x',
+          url: '#validationBlock-1-1',
+          shape: 'http://example.org/shapes/titel',
+        },
+      ],
+    },
   };
 }
 
@@ -89,21 +110,31 @@ function reportWithShapes(): ValidationReport {
 }
 
 describe('reportToJson', () => {
-  test('serialises the report as JSON', async () => {
+  test('serialises only the summary', async () => {
     const source = report();
     const parsed = JSON.parse(await reportToJson(source));
 
-    expect(parsed.errors).toEqual(source.errors);
-    expect(parsed.res.classes).toEqual([]);
-    expect(parsed.res.maturity).toBe('Niveau 0');
+    expect(parsed).toEqual(source.summary);
   });
 
-  test('never stores the SHACL report', async () => {
-    const source = report();
+  test('never stores the full result, the errors list or the SHACL report', async () => {
+    const source = reportWithShapes();
     source.res.shaclReport =
       '<http://example.org/s> <http://example.org/p> "o" .';
     const parsed = JSON.parse(await reportToJson(source));
-    expect(parsed.res).not.toHaveProperty('shaclReport');
+
+    expect(parsed).not.toHaveProperty('res');
+    expect(Object.keys(parsed).sort()).toEqual([
+      'documentType',
+      'errors',
+      'maturity',
+      'shapes',
+      'valid',
+    ]);
+    // Nothing of the subjects' content ends up in the literal.
+    const json = await reportToJson(source);
+    expect(json).not.toContain('http://example.org/agendapunt/1');
+    expect(json).not.toContain('<http://example.org/s>');
   });
 });
 

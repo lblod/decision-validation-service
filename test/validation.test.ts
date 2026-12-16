@@ -37,7 +37,8 @@ vi.mock('@lblod/lib-decision-validation', () => ({
   validatePublication: (...args: unknown[]) => validatePublication(...args),
 }));
 
-const { validateDocumentType } = await import('../lib/validation');
+const { validateDocumentType, summarizeValidation, maturityLevelScores } =
+  await import('../lib/validation');
 
 const DOCUMENT = 'http://xmlns.com/foaf/0.1/Document';
 
@@ -545,5 +546,351 @@ describe('validateDocumentType', () => {
       'example',
       '<p>Title</p>',
     );
+  });
+});
+
+/*
+ * The summary is what gets stored. Its fragments must point at the blocks
+ * frontend-validation-tool renders for the full result, so these fixtures
+ * spell out the class/subject/property/value positions they expect.
+ */
+const BESLUIT = 'http://data.vlaanderen.be/ns/besluit#';
+const ZITTING = `${BESLUIT}Zitting`;
+const AGENDAPUNT = `${BESLUIT}Agendapunt`;
+const MANDATARIS = 'http://data.vlaanderen.be/ns/mandaat#Mandataris';
+const SHAPES = 'https://data.vlaanderen.be/shacl/besluit-publicatie#';
+
+function subject(
+  uri: string,
+  classURI: string,
+  properties: unknown[],
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    uri,
+    class: classURI,
+    className: classURI.split('#')[1],
+    totalCount: properties.length,
+    properties,
+    ...overrides,
+  };
+}
+
+function collection(classURI: string, objects: unknown[]) {
+  return {
+    classURI,
+    className: classURI.split('#')[1],
+    count: objects.length,
+    objects,
+  };
+}
+
+function shaped(name: string, overrides: Record<string, unknown> = {}) {
+  return property({
+    name,
+    path: `http://example.org/${name}`,
+    usedShape: `${SHAPES}${name}`,
+    maturityLevel: 'Niveau 1',
+    ...overrides,
+  });
+}
+
+const agendapunt1 = subject('http://example.org/ap/1', AGENDAPUNT, [
+  shaped('beschrijving', { minCount: 0, actualCount: 0, value: [] }),
+  shaped('titel'),
+]);
+const agendapunt2 = subject('http://example.org/ap/2', AGENDAPUNT, [
+  shaped('beschrijving', { minCount: 0, actualCount: 0, value: [] }),
+  shaped('titel', { valid: false, actualCount: 0, value: [] }),
+]);
+const mandataris = subject('http://example.org/mandataris/1', MANDATARIS, [
+  shaped('isBestuurlijkeAliasVan', { maturityLevel: 'Niveau 2' }),
+]);
+// The zitting is the only subject of its class, so the tool shows it in place
+// of the class: its properties are C-P, without an object index.
+const zitting = subject('http://example.org/zitting', ZITTING, [
+  shaped('behandelt', {
+    value: [agendapunt1, agendapunt2],
+    actualCount: 2,
+    maturityLevel: undefined,
+  }),
+  shaped('heeftAanwezigeBijStart', {
+    value: ['a literal first', mandataris, mandataris],
+    actualCount: 3,
+  }),
+]);
+
+function zittingResult(extra: Record<string, unknown> = {}) {
+  return {
+    classes: [
+      collection(ZITTING, [zitting]),
+      collection(AGENDAPUNT, [agendapunt1, agendapunt2]),
+    ],
+    maturity: 'Niveau 1',
+    ...extra,
+  } as any;
+}
+
+describe('summarizeValidation', () => {
+  test('lists every valid occurrence with the fragment of its block', () => {
+    const summary = summarizeValidation(zittingResult(), 'Notulen');
+
+    expect(summary.documentType).toBe('Notulen');
+    expect(summary.maturity).toBe('Niveau 1');
+    expect(summary.valid).toEqual([
+      // The zitting (single subject of class 1): C-P.
+      { shape: `${SHAPES}behandelt`, url: '#validationBlock-1-1' },
+      { shape: `${SHAPES}heeftAanwezigeBijStart`, url: '#validationBlock-1-2' },
+      // The mandataris is only reachable as a value: its block is nested under
+      // the property, at the value's position (the literal counts too).
+      {
+        shape: `${SHAPES}isBestuurlijkeAliasVan`,
+        url: '#validationBlock-1-2-2-1',
+      },
+      // Agendapunten (class 2 holds two subjects): C-O-P.
+      { shape: `${SHAPES}titel`, url: '#validationBlock-2-1-2' },
+    ]);
+  });
+
+  test('lists every error occurrence at its own block', () => {
+    const summary = summarizeValidation(zittingResult(), 'Notulen');
+
+    expect(summary.errors).toEqual([
+      {
+        message: 'Waarde mag niet leeg zijn',
+        url: '#validationBlock-2-2-2',
+        shape: `${SHAPES}titel`,
+      },
+    ]);
+  });
+
+  test('lists a top-level subject once, at its own block, even when nested elsewhere', () => {
+    const summary = summarizeValidation(zittingResult(), 'Notulen');
+
+    // agendapunt 2 is nested under the zitting and listed in its own class;
+    // its titel error appears once, at the class block.
+    const titelUrls = [...summary.valid, ...summary.errors]
+      .filter((entry) => entry.shape === `${SHAPES}titel`)
+      .map((entry) => entry.url);
+    expect(titelUrls).toEqual([
+      '#validationBlock-2-1-2',
+      '#validationBlock-2-2-2',
+    ]);
+    // The mandataris appears twice as a value but is listed once.
+    expect(
+      summary.valid.filter(
+        (entry) => entry.shape === `${SHAPES}isBestuurlijkeAliasVan`,
+      ),
+    ).toHaveLength(1);
+  });
+
+  test('describes every shape once, including an optional one without a value', () => {
+    const summary = summarizeValidation(zittingResult(), 'Notulen');
+
+    expect(summary.shapes[`${SHAPES}beschrijving`]).toEqual({
+      class: AGENDAPUNT,
+      className: 'Agendapunt',
+      property: 'beschrijving',
+      path: 'http://example.org/beschrijving',
+      maturityLevel: 'Niveau 1',
+    });
+    // Valid without a value: neither a valid occurrence nor an error.
+    const entries = [...summary.valid, ...summary.errors];
+    expect(entries.some((e) => e.shape === `${SHAPES}beschrijving`)).toBe(
+      false,
+    );
+    // No maturity level on the property: none on the shape either.
+    expect(summary.shapes[`${SHAPES}behandelt`]).not.toHaveProperty(
+      'maturityLevel',
+    );
+  });
+
+  test('keys a blank-node shape by class and path', () => {
+    const res = {
+      classes: [
+        collection(AGENDAPUNT, [
+          subject('http://example.org/ap/1', AGENDAPUNT, [
+            property({ name: 'titel', path: 'http://example.org/titel' }),
+          ]),
+        ]),
+      ],
+      maturity: 'Niveau 1',
+    } as any;
+
+    const summary = summarizeValidation(res, 'Agenda');
+
+    const key = `${AGENDAPUNT} http://example.org/titel`;
+    expect(Object.keys(summary.shapes)).toEqual([key]);
+    expect(summary.valid).toEqual([
+      { shape: key, url: '#validationBlock-1-1' },
+    ]);
+  });
+
+  test('lists SPARQL results on a property and on a subject, one per message', () => {
+    const res = {
+      classes: [
+        collection(AGENDAPUNT, [
+          subject(
+            'http://example.org/ap/1',
+            AGENDAPUNT,
+            [
+              shaped('titel', {
+                sparqlValidationResults: [
+                  { resultMessage: 'te kort', maturityLevel: 'Niveau 2' },
+                  { resultMessage: 'geen hoofdletter' },
+                ],
+              }),
+            ],
+            {
+              usedShape: `${SHAPES}AgendapuntShape`,
+              sparqlValidationResults: [{ resultMessage: 'geen zitting' }],
+            },
+          ),
+        ]),
+      ],
+      maturity: 'Niveau 1',
+    } as any;
+
+    const summary = summarizeValidation(res, 'Agenda');
+
+    expect(summary.errors).toEqual([
+      {
+        message: 'geen zitting',
+        url: '#validationBlock-1',
+        shape: `${SHAPES}AgendapuntShape`,
+        class: AGENDAPUNT,
+      },
+      {
+        message: 'te kort',
+        url: '#validationBlock-1-1',
+        shape: `${SHAPES}titel`,
+        maturityLevel: 'Niveau 2',
+      },
+      {
+        message: 'geen hoofdletter',
+        url: '#validationBlock-1-1',
+        shape: `${SHAPES}titel`,
+      },
+    ]);
+    // A property with SPARQL results is not a valid occurrence.
+    expect(summary.valid).toEqual([]);
+  });
+
+  test('leaves out the errors of a Document class that holds a conform document', () => {
+    const res = {
+      classes: [
+        documentCollection([
+          object('http://example.org/doc/1', [property()], { validCount: 1 }),
+          object('http://example.org/doc/2', [property({ valid: false })], {
+            validCount: 0,
+          }),
+        ]),
+      ],
+      maturity: 'Niveau 1',
+    } as any;
+
+    const summary = summarizeValidation(res, 'Notulen');
+
+    expect(summary.errors).toEqual([]);
+    expect(summary.valid.map((entry) => entry.url)).toEqual([
+      '#validationBlock-1-1-1',
+    ]);
+  });
+
+  test('adds the maturity-level errors with their level', () => {
+    const summary = summarizeValidation(
+      zittingResult({
+        maturityLevelReport: {
+          foundMaturity: 'Niveau 1',
+          maturityLevel2Report: {
+            maturityLevel: 'Niveau 2',
+            missingClasses: [`${BESLUIT}Stemming`],
+            missingOptionalProperties: [
+              {
+                targetClass: AGENDAPUNT,
+                path: 'http://example.org/beschrijving',
+              },
+            ],
+            invalidProperties: [],
+            mandatarissenThatAreNotDereferenced: ['http://example.org/m/x'],
+          },
+        },
+      }),
+      'Notulen',
+    );
+
+    expect(summary.errors.slice(1)).toEqual([
+      // No block for a class that is not in the result.
+      {
+        message: 'Klasse niet gevonden',
+        class: `${BESLUIT}Stemming`,
+        maturityLevel: 'Niveau 2',
+      },
+      // An unused optional property names the shape listed for it.
+      {
+        message: 'Optionele eigenschap werd nergens gebruikt.',
+        url: '#validationBlock-2',
+        shape: `${SHAPES}beschrijving`,
+        class: AGENDAPUNT,
+        path: 'http://example.org/beschrijving',
+        maturityLevel: 'Niveau 2',
+      },
+      {
+        message:
+          'http://example.org/m/x is geen correcte URI uit de mandatendatabank.',
+        maturityLevel: 'Niveau 2',
+      },
+    ]);
+  });
+
+  test('is returned by validateDocumentType', async () => {
+    validatePublication.mockResolvedValue(zittingResult());
+
+    const report = await validateDocumentType([], 'Notulen');
+
+    expect(report.summary.valid).toHaveLength(4);
+    expect(report.summary.errors).toHaveLength(1);
+  });
+});
+
+describe('maturityLevelScores', () => {
+  test('counts each shape with a level once, failing it on any error', () => {
+    const summary = summarizeValidation(zittingResult(), 'Notulen');
+
+    expect(maturityLevelScores(summary)).toEqual({
+      // beschrijving (optional, no value) and heeftAanwezigeBijStart pass;
+      // titel fails on agendapunt 2. behandelt has no level.
+      'Niveau 1': { rules: 3, passed: 2 },
+      'Niveau 2': { rules: 1, passed: 1 },
+    });
+  });
+
+  test('counts maturity-level errors without a listed shape as failed rules', () => {
+    const summary = summarizeValidation(
+      zittingResult({
+        maturityLevelReport: {
+          foundMaturity: 'Niveau 1',
+          maturityLevel2Report: {
+            maturityLevel: 'Niveau 2',
+            missingClasses: [`${BESLUIT}Stemming`],
+            missingOptionalProperties: [
+              {
+                targetClass: AGENDAPUNT,
+                path: 'http://example.org/beschrijving',
+              },
+            ],
+            invalidProperties: [],
+          },
+        },
+      }),
+      'Notulen',
+    );
+
+    expect(maturityLevelScores(summary)).toEqual({
+      // beschrijving now fails: the unused optional property names its shape.
+      'Niveau 1': { rules: 3, passed: 1 },
+      // isBestuurlijkeAliasVan passes; the missing class is one failed rule.
+      'Niveau 2': { rules: 2, passed: 1 },
+    });
   });
 });

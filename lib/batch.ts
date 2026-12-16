@@ -179,7 +179,11 @@ async function fetchAndValidate(
     document = await fetchWithConfiguredRetries(info.derivedFrom);
   } catch (error) {
     return {
-      report: buildFetchFailureReport(info.derivedFrom, error),
+      report: buildFetchFailureReport(
+        info.derivedFrom,
+        error,
+        info.type as DocumentType,
+      ),
       fetchFailed: true,
     };
   }

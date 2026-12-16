@@ -38,6 +38,13 @@ const { validateBatch, validateDeltaSubjects } = await import('../lib/batch');
 const OK_REPORT: ValidationReport = {
   res: { classes: [], maturity: 'Niveau 0' as never },
   errors: [],
+  summary: {
+    documentType: 'Agenda',
+    maturity: 'Niveau 0',
+    shapes: {},
+    valid: [],
+    errors: [],
+  },
 };
 
 function resource(
@@ -173,6 +180,14 @@ describe('validateBatch', () => {
       },
     ]);
     expect(report.res.shaclReport).toBeUndefined();
+    // What is stored: the summary, with the failure as its only error.
+    expect(report.summary).toEqual({
+      documentType: 'Agenda',
+      maturity: null,
+      shapes: {},
+      valid: [],
+      errors: [{ message: 'Failed to fetch the publication: ECONNREFUSED' }],
+    });
     expect(validateDocumentType).not.toHaveBeenCalled();
   });
 
