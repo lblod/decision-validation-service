@@ -843,6 +843,54 @@ describe('minimizeResult', () => {
     ]);
   });
 
+  test('names the invalid value of a property as text, a nested subject by its URI', () => {
+    const document = subject('http://example.org/doc', DOCUMENT, []);
+    const res = {
+      classes: [
+        collection(AGENDAPUNT, [
+          subject('http://example.org/ap/1', AGENDAPUNT, [
+            shaped('inhoud', {
+              valid: false,
+              value: [document, 'not a date'],
+              actualCount: 2,
+              maxCount: 2,
+            }),
+            shaped('titel', {
+              valid: false,
+              value: ['a', 'b'],
+              actualCount: 2,
+              maxCount: 1,
+            }),
+          ]),
+        ]),
+      ],
+      maturity: 'Niveau 1',
+    } as any;
+
+    const minimized = minimizeResult(res, 'Notulen');
+
+    expect(minimized.errors).toEqual([
+      {
+        message: 'Ongeldige waarde',
+        value: 'http://example.org/doc',
+        url: '#validationBlock-1-1',
+        shape: `${SHAPES}inhoud`,
+      },
+      {
+        message: 'Ongeldige waarde',
+        value: 'not a date',
+        url: '#validationBlock-1-1',
+        shape: `${SHAPES}inhoud`,
+      },
+      // A count error keeps its fixed message and names no value.
+      {
+        message: 'Bevat te veel waardes.',
+        url: '#validationBlock-1-2',
+        shape: `${SHAPES}titel`,
+      },
+    ]);
+  });
+
   test('is returned by validateDocumentType', async () => {
     validatePublication.mockResolvedValue(zittingResult());
 

@@ -54,8 +54,11 @@ export type MinimizedValid = {
 // One error occurrence. A property error names its shape; an error about a
 // subject, a class or the publication as a whole names the class (and path)
 // instead. url is absent when the error has no block in the validation tool.
+// value is the offending value of an invalid property (a nested subject's URI
+// for a subject), when the error is about a value rather than a count.
 export type MinimizedError = {
   message: string;
+  value?: string;
   url?: string;
   shape?: string;
   class?: string;
@@ -535,12 +538,8 @@ export function minimizeResult(
         const sparqlResults = property.sparqlValidationResults ?? [];
         if (!property.valid) {
           if (reportErrors) {
-            getPropertyErrorMessages(
-              property.value,
-              property.actualCount,
-              property.maxCount,
-            ).forEach((message) => {
-              minimized.errors.push({ message, url: propertyUrl, shape });
+            invalidPropertyErrors(property).forEach((error) => {
+              minimized.errors.push({ ...error, url: propertyUrl, shape });
             });
           }
         } else if (property.actualCount > 0 && sparqlResults.length === 0) {
@@ -597,6 +596,33 @@ export function minimizeResult(
 
   minimized.errors.push(...maturityLevelErrors(res, minimized.shapes));
   return minimized;
+}
+
+/* The errors of an invalid property, as text. getPropertyErrorMessages (the
+   frontend's) returns a fixed message for too many values or an empty value,
+   but otherwise the values themselves, which can be nested subjects. Those are
+   turned into one "invalid value" error per value, naming the value (a nested
+   subject by its URI), so a stored message is always text.
+   param:
+   - property: the invalid property
+   returns:
+   - { message, value? } per error
+*/
+function invalidPropertyErrors(
+  property: ValidatedProperty,
+): Pick<MinimizedError, 'message' | 'value'>[] {
+  const messages = getPropertyErrorMessages(
+    property.value,
+    property.actualCount,
+    property.maxCount,
+  );
+  if (messages !== property.value) {
+    return messages.map((message) => ({ message }));
+  }
+  return (property.value as unknown[]).map((value) => ({
+    message: 'Ongeldige waarde',
+    value: isSubject(value) ? value.uri : String(value),
+  }));
 }
 
 /* The errors the maturity-level report adds on top of the per-subject results:

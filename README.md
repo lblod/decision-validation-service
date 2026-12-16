@@ -427,7 +427,9 @@ the Notulen that was 9.7 MB as `res`).
 - `valid`: one entry per property of a subject that is valid, has a value and
   has no SPARQL results.
 - `errors`: one entry per failing occurrence and message: an invalid
-  cardinality, a SPARQL result on a property (`shape`) or on a subject
+  cardinality (too many values, or an empty value), an invalid value
+  (`Ongeldige waarde`, naming the `value`, a nested subject by its URI), a
+  SPARQL result on a property (`shape`) or on a subject
   (`class`, and its node shape when it has one), and the maturity-level
   errors: a class that was not found, an optional property no subject used
   (which also names its shape when one is listed for that class and path), and
