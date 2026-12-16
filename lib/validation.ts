@@ -36,8 +36,8 @@ export type ValidationError = {
 };
 
 // A property shape the publication was validated against, described once so
-// the summary's entries only need to name it.
-export type SummaryShape = {
+// the minimized result's entries only need to name it.
+export type MinimizedShape = {
   class: string;
   className: string;
   property: string;
@@ -46,7 +46,7 @@ export type SummaryShape = {
 };
 
 // One valid occurrence: a property of a subject that has a value and passed.
-export type SummaryValid = {
+export type MinimizedValid = {
   shape: string;
   url: string;
 };
@@ -54,7 +54,7 @@ export type SummaryValid = {
 // One error occurrence. A property error names its shape; an error about a
 // subject, a class or the publication as a whole names the class (and path)
 // instead. url is absent when the error has no block in the validation tool.
-export type SummaryError = {
+export type MinimizedError = {
   message: string;
   url?: string;
   shape?: string;
@@ -67,22 +67,22 @@ export type SummaryError = {
 // with the fragment of its block in frontend-validation-tool, plus the shapes
 // they refer to. It grows with the number of occurrences, not with the size of
 // the publication's content.
-export type ValidationSummary = {
+export type MinimizedResult = {
   documentType: string;
   maturity: string | null;
-  shapes: Record<string, SummaryShape>;
-  valid: SummaryValid[];
-  errors: SummaryError[];
+  shapes: Record<string, MinimizedShape>;
+  valid: MinimizedValid[];
+  errors: MinimizedError[];
 };
 
 // The report the frontend consumes: the raw ValidatedPublication plus the
 // flattened errors derived from it (mirrors frontend-validation-tool), and the
-// summary that is stored. The SHACL report is only present when asked for, and
+// minimized result that is stored. The SHACL report is only present when asked for, and
 // then as Turtle text.
 export type ValidationReport = {
   res: Omit<ValidatedPublication, 'shaclReport'> & { shaclReport?: string };
   errors: ValidationError[];
-  summary: ValidationSummary;
+  minimizedResult: MinimizedResult;
 };
 
 const DOCUMENT_CLASS_URI = 'http://xmlns.com/foaf/0.1/Document';
@@ -97,7 +97,7 @@ const DOCUMENT_CLASS_URI = 'http://xmlns.com/foaf/0.1/Document';
      dereferences to enrich the publication (bestuursorganen, bestuurseenheden)
      may take before it fails with a TimeoutError
    returns:
-   - the same { res, errors } object the frontend builds, plus the summary
+   - the same { res, errors } object the frontend builds, plus the minimized result
      that is stored
 */
 export async function validateDocumentType(
@@ -129,8 +129,8 @@ export async function validateDocumentType(
     ? { ...withoutShapes, shaclReport: await serializeRdfDataset(shaclReport) }
     : withoutShapes;
   const errors = buildErrors(res);
-  const summary = summarizeValidation(res, documentType);
-  return { res: result, errors, summary };
+  const minimizedResult = minimizeResult(res, documentType);
+  return { res: result, errors, minimizedResult };
 }
 
 /* Removes the example HTML from every property of every subject, recursing
@@ -219,14 +219,14 @@ export async function fetchPublicationWithRetry(
 }
 
 /* Builds the report written for a publication that could not be fetched. The
-   publication was never parsed, so there is nothing to summarise: the stored
-   summary holds the fetch failure as its only error.
+   publication was never parsed, so there is nothing to minimize: the stored
+   minimized result holds the fetch failure as its only error.
    param:
    - publicationUrl: the URL prov:wasDerivedFrom pointed at
    - error: the last fetch error
    - documentType: the type the publication would have been validated as
    returns:
-   - { res, errors, summary } with the fetch failure as the only error
+   - { res, errors, minimizedResult } with the fetch failure as the only error
 */
 export function buildFetchFailureReport(
   publicationUrl: string,
@@ -242,7 +242,7 @@ export function buildFetchFailureReport(
       maturity: MaturityLevel.Niveau0,
     },
     errors: [{ url: '', path: publicationUrl, messages: [message] }],
-    summary: {
+    minimizedResult: {
       documentType,
       maturity: null,
       shapes: {},
@@ -441,7 +441,7 @@ function buildErrors(res: ValidatedPublication): ValidationError[] {
 
 const BLOCK = '#validationBlock-';
 
-/* The key a property's shape is listed under in the summary: its shape URI,
+/* The key a property's shape is listed under in the minimized result: its shape URI,
    or, for a shape that is a blank node (no stable URI), the subject's class
    and the property's path.
 */
@@ -464,7 +464,7 @@ function isSubject(value: unknown): value is ValidatedSubject {
   );
 }
 
-/* Turns a validation result into the summary that is stored: one entry per
+/* Turns a validation result into the minimized result that is stored: one entry per
    valid and per failing occurrence, each with the fragment of its block in
    frontend-validation-tool, plus every property shape they refer to.
    The fragments follow how the tool renders the full result (all indexes
@@ -483,13 +483,13 @@ function isSubject(value: unknown): value is ValidatedSubject {
    - res: the validation result
    - documentType: the type the publication was validated as
    returns:
-   - the summary
+   - the minimized result
 */
-export function summarizeValidation(
+export function minimizeResult(
   res: ValidatedPublication,
   documentType: DocumentType,
-): ValidationSummary {
-  const summary: ValidationSummary = {
+): MinimizedResult {
+  const minimized: MinimizedResult = {
     documentType,
     maturity: res.maturity ?? null,
     shapes: {},
@@ -508,7 +508,7 @@ export function summarizeValidation(
   ) => {
     if (reportErrors) {
       subject.sparqlValidationResults?.forEach((result) => {
-        summary.errors.push({
+        minimized.errors.push({
           message: result.resultMessage,
           url,
           ...(subject.usedShape ? { shape: subject.usedShape } : {}),
@@ -523,7 +523,7 @@ export function summarizeValidation(
       const propertyUrl = `${url}-${propertyIndex + 1}`;
       if (isValidatedProperty(property)) {
         const shape = shapeKey(subject, property);
-        summary.shapes[shape] ??= {
+        minimized.shapes[shape] ??= {
           class: subject.class,
           className: subject.className,
           property: property.name,
@@ -540,15 +540,15 @@ export function summarizeValidation(
               property.actualCount,
               property.maxCount,
             ).forEach((message) => {
-              summary.errors.push({ message, url: propertyUrl, shape });
+              minimized.errors.push({ message, url: propertyUrl, shape });
             });
           }
         } else if (property.actualCount > 0 && sparqlResults.length === 0) {
-          summary.valid.push({ shape, url: propertyUrl });
+          minimized.valid.push({ shape, url: propertyUrl });
         }
         if (reportErrors) {
           sparqlResults.forEach((result) => {
-            summary.errors.push({
+            minimized.errors.push({
               message: result.resultMessage,
               url: propertyUrl,
               shape,
@@ -578,7 +578,7 @@ export function summarizeValidation(
     const reportErrors = !hasCompliantDocument(collection);
     if (reportErrors) {
       collection.sparqlValidationResults?.forEach((result) => {
-        summary.errors.push({
+        minimized.errors.push({
           message: result.resultMessage,
           url: classUrl,
           class: collection.classURI,
@@ -595,27 +595,27 @@ export function summarizeValidation(
     });
   });
 
-  summary.errors.push(...maturityLevelErrors(res, summary.shapes));
-  return summary;
+  minimized.errors.push(...maturityLevelErrors(res, minimized.shapes));
+  return minimized;
 }
 
 /* The errors the maturity-level report adds on top of the per-subject results:
    a class that was not found, an optional property no subject used, and a
    mandataris that is not a URI from the mandatendatabank. They carry the level
    they belong to. An unused optional property also names its shape when the
-   summary lists one for that class and path, so it fails that shape rather
+   minimized result lists one for that class and path, so it fails that shape rather
    than counting as a separate rule.
    param:
    - res: the validation result
-   - shapes: the summary's shapes, to match unused optional properties against
+   - shapes: the minimized result's shapes, to match unused optional properties against
    returns:
    - the errors, in the order of the levels
 */
 function maturityLevelErrors(
   res: ValidatedPublication,
-  shapes: Record<string, SummaryShape>,
-): SummaryError[] {
-  const errors: SummaryError[] = [];
+  shapes: Record<string, MinimizedShape>,
+): MinimizedError[] {
+  const errors: MinimizedError[] = [];
   const classUrl = (classURI: string) => {
     const index = res.classes.findIndex((c) => c.classURI === classURI);
     return index === -1 ? {} : { url: `${BLOCK}${index + 1}` };
@@ -668,7 +668,7 @@ function maturityLevelErrors(
 }
 
 /* How many rules each maturity level has and how many of them passed, worked
-   out from a stored summary. Not stored: it is how a consumer computes the
+   out from a stored minimized result. Not stored: it is how a consumer computes the
    percentage per level, kept here as the reference the README describes.
    - Every shape with a maturity level is one rule of that level. It fails when
      an error names it, whatever level that error carries; an optional property
@@ -677,22 +677,22 @@ function maturityLevelErrors(
      class, an error on a subject's node shape, a mandataris) is a failed rule
      of its level, counted once per class, shape, path and message.
    param:
-   - summary: a stored summary
+   - result: a stored minimized result
    returns:
    - per level, { rules, passed }
 */
 export function maturityLevelScores(
-  summary: ValidationSummary,
+  result: MinimizedResult,
 ): Record<string, { rules: number; passed: number }> {
   const failedShapes = new Set(
-    summary.errors
+    result.errors
       .map((error) => error.shape)
-      .filter((shape): shape is string => !!shape && shape in summary.shapes),
+      .filter((shape): shape is string => !!shape && shape in result.shapes),
   );
   const scores: Record<string, { rules: number; passed: number }> = {};
   const score = (level: string) => (scores[level] ??= { rules: 0, passed: 0 });
 
-  Object.entries(summary.shapes).forEach(([key, shape]) => {
+  Object.entries(result.shapes).forEach(([key, shape]) => {
     if (!shape.maturityLevel) return;
     const levelScore = score(shape.maturityLevel);
     levelScore.rules++;
@@ -700,9 +700,9 @@ export function maturityLevelScores(
   });
 
   const otherRules = new Set<string>();
-  summary.errors.forEach((error) => {
+  result.errors.forEach((error) => {
     if (!error.maturityLevel) return;
-    if (error.shape && error.shape in summary.shapes) return;
+    if (error.shape && error.shape in result.shapes) return;
     const rule = [
       error.maturityLevel,
       error.class,

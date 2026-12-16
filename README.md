@@ -9,7 +9,7 @@ Given a resource URI, the service:
 1. Infers the document type (`Agenda`, `Besluitenlijst` or `Notulen`) from the triplestore, preferring the resource's `rdf:type` and falling back to an incoming `besluit:heeftAgenda` / `besluit:heeftBesluitenlijst` / `besluit:heeftNotulen` relation.
 2. Reads the resource's `prov:wasDerivedFrom`, which points at the published RDFa.
 3. Fetches and validates that RDFa against the shape matching the type, using [`@lblod/lib-decision-validation`](https://www.npmjs.com/package/@lblod/lib-decision-validation).
-4. Returns `{ res, errors, summary }`: the raw `ValidatedPublication` (`res`) plus the flattened `errors` list, exactly as the frontend builds it, and the `summary` that is stored (see [The stored summary](#the-stored-summary)).
+4. Returns the `minimizedResult` that is stored (see [The stored minimized result](#the-stored-minimized-result)); `/validate` returns `{ res, errors, minimizedResult }` instead when asked for: the raw `ValidatedPublication` (`res`) plus the flattened `errors` list, exactly as the frontend builds it.
 
 Type inference:
 
@@ -193,7 +193,7 @@ dereferences to enrich a publication (bestuursorganen, bestuurseenheden) when
 it validates. When every attempt fails, the service still writes a
 report, stating the fetch failed: it is a `sh:ValidationReport` with
 `sh:conforms false` and `ext:fetchFailed true`,
-whose `ext:libDecisionValidationJSON` holds a summary with the error as the
+whose `ext:libDecisionValidationJSON` holds a minimized result with the error as the
 only entry: `{ documentType, maturity: null, shapes: {}, valid: [], errors:
 [{ message }] }` (no publication was parsed, so there is nothing else to list).
 It is stored like any other report, so since the resource now has a report, it
@@ -291,16 +291,24 @@ endpoint also stores the report, which marks the resource as already validated
 for the cron.
 
 - `uri` (required): the resource to validate, URL-encoded.
+- `includeResult` (optional): when `true`, the response is
+  `{ res, errors, minimizedResult }` instead of only the minimized result. `res` is the full
+  result, which repeats every subject with its nested values (9.7 MB for one
+  Notulen), so it is left out by default. It is never stored.
 - `includeShapes` (optional): when `true`, the report's `res.shaclReport` is
   included as the SHACL report's Turtle serialisation. It is left out by
-  default, and never stored.
+  default, and never stored. Implies `includeResult`.
 - `includeExamples` (optional): when `true`, the report keeps the per-property
   `example` HTML. It is left out by default because it is large (about 100 KB
   for a Notulen report) and only serves as a UI hint. It is never stored.
+  Implies `includeResult`.
 
 Responses:
 
-- `200` with `{ res, errors, summary }` when the resource has a `prov:wasDerivedFrom` and a known type (or relation). Only `summary` is stored.
+- `200` with the minimized result (see [The stored minimized result](#the-stored-minimized-result)), the
+  same object that is stored, when the resource has a `prov:wasDerivedFrom`
+  and a known type (or relation); with `includeResult=true`,
+  `{ res, errors, minimizedResult }`.
 - `400` when `uri` is missing.
 - `404` when the resource is not ours to validate: it does not exist, or it has no `prov:wasDerivedFrom`. A missing `prov:wasDerivedFrom` is treated as nonexistent.
 - `422` when the resource has a `prov:wasDerivedFrom` but no known document type and no incoming relation.
@@ -371,8 +379,8 @@ Every successful validation writes one resource to the reports graph:
 - `sh:conforms` is `true` when the flattened `errors` list is empty.
 - `ext:fetchFailed true` marks a report written because the publication could
   not be fetched. It is left out of a report of a real validation.
-- `ext:libDecisionValidationJSON` holds the report's summary (see
-  [The stored summary](#the-stored-summary)), written with
+- `ext:libDecisionValidationJSON` holds the report's minimized result (see
+  [The stored minimized result](#the-stored-minimized-result)), written with
   `sparqlEscapeString`. The full result (`res`), the per-property `example`
   HTML and the SHACL report are never stored: `res` repeats every subject and
   its nested values in full, which made the literal grow with the
@@ -380,9 +388,9 @@ Every successful validation writes one resource to the reports graph:
   write. Every entry names its shape (or its class), so the shapes are not
   written as `sh:sourceShape` on the report.
 
-### The stored summary
+### The stored minimized result
 
-The summary lists every valid and every failing occurrence, each with the
+The minimized result lists every valid and every failing occurrence, each with the
 fragment of its block in
 [frontend-validation-tool](https://github.com/lblod/frontend-validation-tool),
 plus the property shapes they refer to. It grows with the number of
@@ -484,9 +492,9 @@ npm run test:types   # typecheck the tests (the build tsconfig excludes them)
 ```
 
 - `test/resource.test.ts`: type inference against a dataset (type first, relation fallback, neither, missing `prov:wasDerivedFrom`).
-- `test/validation.test.ts`: flattening of a `ValidatedPublication` into the frontend's `errors` list, with the class of the subject each error is about and the shape: the property shape for a property error, the node shape otherwise, and none without one. Also the stored summary: the fragment of every valid and failing occurrence (a class with a single subject, a class with several, a nested-only subject at its value position), a top-level subject listed once even when nested elsewhere, an optional property without a value listed only as a shape, a blank-node shape keyed by class and path, SPARQL results one per message, the conform-document skip, the maturity-level errors, and the rule counts per maturity level.
+- `test/validation.test.ts`: flattening of a `ValidatedPublication` into the frontend's `errors` list, with the class of the subject each error is about and the shape: the property shape for a property error, the node shape otherwise, and none without one. Also the stored minimized result: the fragment of every valid and failing occurrence (a class with a single subject, a class with several, a nested-only subject at its value position), a top-level subject listed once even when nested elsewhere, an optional property without a value listed only as a shape, a blank-node shape keyed by class and path, SPARQL results one per message, the conform-document skip, the maturity-level errors, and the rule counts per maturity level.
 - `test/blueprints.test.ts`: the real library resolves each document type to a shape.
-- `test/reports.test.ts`: the `ext:libDecisionValidationJSON` serialisation (only the summary, never `res`, the errors list or the SHACL report), the graph/prefixes of the stored report, the source it records, that no `sh:sourceShape` is written, and the pointer written for a reused report.
+- `test/reports.test.ts`: the `ext:libDecisionValidationJSON` serialisation (only the minimized result, never `res`, the errors list or the SHACL report), the graph/prefixes of the stored report, the source it records, that no `sh:sourceShape` is written, and the pointer written for a reused report.
 - `test/batch-query.test.ts`: which resources the cron picks up (known type/relation, no report from this service in the reports graph, limit, reports from another service ignored, a report of the same source offered for reuse including a fetch-failure one, a pointer report not offered) and in which order (newest `dct:created`/`geplandeStart` first, undated last, the newest kept under the limit, the delta listing left in its own order).
 - `test/delta-subjects-query.test.ts`: the same query limited to a list of subjects (only listed subjects, its subjects in one `VALUES` clause, unknown subjects and subjects with a report left out, a report of the same source offered for reuse).
 - `test/batch.test.ts`: the batch itself: validates one resource at a time, writes a fetch-failure report, fails a resource listed without a document type, leaves a resource without a report when validation fails, keeps going after a failure, writes a pointer report instead of validating when the source was already validated, and reuses a report generated earlier in the same batch (reading it back from the store). Also the delta check: nothing without subjects, only the subjects that need a report, no failing of a subject without a type, and the subjects looked up `SUBJECT_LOOKUP_BATCH_SIZE` at a time.

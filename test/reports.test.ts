@@ -29,7 +29,7 @@ function report(): ValidationReport {
     errors: [
       { url: '#validationBlock-1', path: 'Document > titel', messages: ['x'] },
     ],
-    summary: {
+    minimizedResult: {
       documentType: 'Notulen',
       maturity: 'Niveau 0',
       shapes: {
@@ -110,11 +110,11 @@ function reportWithShapes(): ValidationReport {
 }
 
 describe('reportToJson', () => {
-  test('serialises only the summary', async () => {
+  test('serialises only the minimized result', async () => {
     const source = report();
     const parsed = JSON.parse(await reportToJson(source));
 
-    expect(parsed).toEqual(source.summary);
+    expect(parsed).toEqual(source.minimizedResult);
   });
 
   test('never stores the full result, the errors list or the SHACL report', async () => {

@@ -37,7 +37,7 @@ vi.mock('@lblod/lib-decision-validation', () => ({
   validatePublication: (...args: unknown[]) => validatePublication(...args),
 }));
 
-const { validateDocumentType, summarizeValidation, maturityLevelScores } =
+const { validateDocumentType, minimizeResult, maturityLevelScores } =
   await import('../lib/validation');
 
 const DOCUMENT = 'http://xmlns.com/foaf/0.1/Document';
@@ -550,7 +550,7 @@ describe('validateDocumentType', () => {
 });
 
 /*
- * The summary is what gets stored. Its fragments must point at the blocks
+ * The minimized is what gets stored. Its fragments must point at the blocks
  * frontend-validation-tool renders for the full result, so these fixtures
  * spell out the class/subject/property/value positions they expect.
  */
@@ -631,13 +631,13 @@ function zittingResult(extra: Record<string, unknown> = {}) {
   } as any;
 }
 
-describe('summarizeValidation', () => {
+describe('minimizeResult', () => {
   test('lists every valid occurrence with the fragment of its block', () => {
-    const summary = summarizeValidation(zittingResult(), 'Notulen');
+    const minimized = minimizeResult(zittingResult(), 'Notulen');
 
-    expect(summary.documentType).toBe('Notulen');
-    expect(summary.maturity).toBe('Niveau 1');
-    expect(summary.valid).toEqual([
+    expect(minimized.documentType).toBe('Notulen');
+    expect(minimized.maturity).toBe('Niveau 1');
+    expect(minimized.valid).toEqual([
       // The zitting (single subject of class 1): C-P.
       { shape: `${SHAPES}behandelt`, url: '#validationBlock-1-1' },
       { shape: `${SHAPES}heeftAanwezigeBijStart`, url: '#validationBlock-1-2' },
@@ -653,9 +653,9 @@ describe('summarizeValidation', () => {
   });
 
   test('lists every error occurrence at its own block', () => {
-    const summary = summarizeValidation(zittingResult(), 'Notulen');
+    const minimized = minimizeResult(zittingResult(), 'Notulen');
 
-    expect(summary.errors).toEqual([
+    expect(minimized.errors).toEqual([
       {
         message: 'Waarde mag niet leeg zijn',
         url: '#validationBlock-2-2-2',
@@ -665,11 +665,11 @@ describe('summarizeValidation', () => {
   });
 
   test('lists a top-level subject once, at its own block, even when nested elsewhere', () => {
-    const summary = summarizeValidation(zittingResult(), 'Notulen');
+    const minimized = minimizeResult(zittingResult(), 'Notulen');
 
     // agendapunt 2 is nested under the zitting and listed in its own class;
     // its titel error appears once, at the class block.
-    const titelUrls = [...summary.valid, ...summary.errors]
+    const titelUrls = [...minimized.valid, ...minimized.errors]
       .filter((entry) => entry.shape === `${SHAPES}titel`)
       .map((entry) => entry.url);
     expect(titelUrls).toEqual([
@@ -678,16 +678,16 @@ describe('summarizeValidation', () => {
     ]);
     // The mandataris appears twice as a value but is listed once.
     expect(
-      summary.valid.filter(
+      minimized.valid.filter(
         (entry) => entry.shape === `${SHAPES}isBestuurlijkeAliasVan`,
       ),
     ).toHaveLength(1);
   });
 
   test('describes every shape once, including an optional one without a value', () => {
-    const summary = summarizeValidation(zittingResult(), 'Notulen');
+    const minimized = minimizeResult(zittingResult(), 'Notulen');
 
-    expect(summary.shapes[`${SHAPES}beschrijving`]).toEqual({
+    expect(minimized.shapes[`${SHAPES}beschrijving`]).toEqual({
       class: AGENDAPUNT,
       className: 'Agendapunt',
       property: 'beschrijving',
@@ -695,12 +695,12 @@ describe('summarizeValidation', () => {
       maturityLevel: 'Niveau 1',
     });
     // Valid without a value: neither a valid occurrence nor an error.
-    const entries = [...summary.valid, ...summary.errors];
+    const entries = [...minimized.valid, ...minimized.errors];
     expect(entries.some((e) => e.shape === `${SHAPES}beschrijving`)).toBe(
       false,
     );
     // No maturity level on the property: none on the shape either.
-    expect(summary.shapes[`${SHAPES}behandelt`]).not.toHaveProperty(
+    expect(minimized.shapes[`${SHAPES}behandelt`]).not.toHaveProperty(
       'maturityLevel',
     );
   });
@@ -717,11 +717,11 @@ describe('summarizeValidation', () => {
       maturity: 'Niveau 1',
     } as any;
 
-    const summary = summarizeValidation(res, 'Agenda');
+    const minimized = minimizeResult(res, 'Agenda');
 
     const key = `${AGENDAPUNT} http://example.org/titel`;
-    expect(Object.keys(summary.shapes)).toEqual([key]);
-    expect(summary.valid).toEqual([
+    expect(Object.keys(minimized.shapes)).toEqual([key]);
+    expect(minimized.valid).toEqual([
       { shape: key, url: '#validationBlock-1-1' },
     ]);
   });
@@ -751,9 +751,9 @@ describe('summarizeValidation', () => {
       maturity: 'Niveau 1',
     } as any;
 
-    const summary = summarizeValidation(res, 'Agenda');
+    const minimized = minimizeResult(res, 'Agenda');
 
-    expect(summary.errors).toEqual([
+    expect(minimized.errors).toEqual([
       {
         message: 'geen zitting',
         url: '#validationBlock-1',
@@ -773,7 +773,7 @@ describe('summarizeValidation', () => {
       },
     ]);
     // A property with SPARQL results is not a valid occurrence.
-    expect(summary.valid).toEqual([]);
+    expect(minimized.valid).toEqual([]);
   });
 
   test('leaves out the errors of a Document class that holds a conform document', () => {
@@ -789,16 +789,16 @@ describe('summarizeValidation', () => {
       maturity: 'Niveau 1',
     } as any;
 
-    const summary = summarizeValidation(res, 'Notulen');
+    const minimized = minimizeResult(res, 'Notulen');
 
-    expect(summary.errors).toEqual([]);
-    expect(summary.valid.map((entry) => entry.url)).toEqual([
+    expect(minimized.errors).toEqual([]);
+    expect(minimized.valid.map((entry) => entry.url)).toEqual([
       '#validationBlock-1-1-1',
     ]);
   });
 
   test('adds the maturity-level errors with their level', () => {
-    const summary = summarizeValidation(
+    const minimized = minimizeResult(
       zittingResult({
         maturityLevelReport: {
           foundMaturity: 'Niveau 1',
@@ -819,7 +819,7 @@ describe('summarizeValidation', () => {
       'Notulen',
     );
 
-    expect(summary.errors.slice(1)).toEqual([
+    expect(minimized.errors.slice(1)).toEqual([
       // No block for a class that is not in the result.
       {
         message: 'Klasse niet gevonden',
@@ -848,16 +848,16 @@ describe('summarizeValidation', () => {
 
     const report = await validateDocumentType([], 'Notulen');
 
-    expect(report.summary.valid).toHaveLength(4);
-    expect(report.summary.errors).toHaveLength(1);
+    expect(report.minimizedResult.valid).toHaveLength(4);
+    expect(report.minimizedResult.errors).toHaveLength(1);
   });
 });
 
 describe('maturityLevelScores', () => {
   test('counts each shape with a level once, failing it on any error', () => {
-    const summary = summarizeValidation(zittingResult(), 'Notulen');
+    const minimized = minimizeResult(zittingResult(), 'Notulen');
 
-    expect(maturityLevelScores(summary)).toEqual({
+    expect(maturityLevelScores(minimized)).toEqual({
       // beschrijving (optional, no value) and heeftAanwezigeBijStart pass;
       // titel fails on agendapunt 2. behandelt has no level.
       'Niveau 1': { rules: 3, passed: 2 },
@@ -866,7 +866,7 @@ describe('maturityLevelScores', () => {
   });
 
   test('counts maturity-level errors without a listed shape as failed rules', () => {
-    const summary = summarizeValidation(
+    const minimized = minimizeResult(
       zittingResult({
         maturityLevelReport: {
           foundMaturity: 'Niveau 1',
@@ -886,7 +886,7 @@ describe('maturityLevelScores', () => {
       'Notulen',
     );
 
-    expect(maturityLevelScores(summary)).toEqual({
+    expect(maturityLevelScores(minimized)).toEqual({
       // beschrijving now fails: the unused optional property names its shape.
       'Niveau 1': { rules: 3, passed: 1 },
       // isBestuurlijkeAliasVan passes; the missing class is one failed rule.

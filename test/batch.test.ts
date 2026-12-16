@@ -38,7 +38,7 @@ const { validateBatch, validateDeltaSubjects } = await import('../lib/batch');
 const OK_REPORT: ValidationReport = {
   res: { classes: [], maturity: 'Niveau 0' as never },
   errors: [],
-  summary: {
+  minimizedResult: {
     documentType: 'Agenda',
     maturity: 'Niveau 0',
     shapes: {},
@@ -180,8 +180,8 @@ describe('validateBatch', () => {
       },
     ]);
     expect(report.res.shaclReport).toBeUndefined();
-    // What is stored: the summary, with the failure as its only error.
-    expect(report.summary).toEqual({
+    // What is stored: the minimized result, with the failure as its only error.
+    expect(report.minimizedResult).toEqual({
       documentType: 'Agenda',
       maturity: null,
       shapes: {},

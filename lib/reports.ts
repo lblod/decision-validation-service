@@ -17,19 +17,19 @@ export const REPORTS_GRAPH =
 const REPORT_BASE_URI = 'http://data.lblod.info/id/reports/';
 
 /* Serialises the report to JSON for the ext:libDecisionValidationJSON literal.
-   Only the summary is stored: the valid and failing occurrences with the
+   Only the minimized result is stored: the valid and failing occurrences with the
    fragment of their block in frontend-validation-tool, and the shapes they
    refer to. The full result (res, with every subject and its nested values),
    the examples and the SHACL report are left out: they made the literal grow
    with the publication's content (9.7 MB for one Notulen), and the tool
    validates the publication again to show the details.
    param:
-   - report: the { res, errors, summary } report
+   - report: the { res, errors, minimizedResult } report
    returns:
-   - the summary as JSON
+   - the minimized result as JSON
 */
 export function reportToJson(report: ValidationReport): string {
-  return JSON.stringify(report.summary);
+  return JSON.stringify(report.minimizedResult);
 }
 
 export type StoredReport = {
