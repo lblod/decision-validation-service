@@ -26,9 +26,6 @@ function report(): ValidationReport {
       classes: [],
       maturity: MaturityLevel.Niveau0,
     },
-    errors: [
-      { url: '#validationBlock-1', path: 'Document > titel', messages: ['x'] },
-    ],
     minimizedResult: {
       documentType: 'Notulen',
       maturity: 'Niveau 0',
@@ -117,7 +114,7 @@ describe('reportToJson', () => {
     expect(parsed).toEqual(source.minimizedResult);
   });
 
-  test('never stores the full result, the errors list or the SHACL report', async () => {
+  test('never stores the full result or the SHACL report', async () => {
     const source = reportWithShapes();
     source.res.shaclReport =
       '<http://example.org/s> <http://example.org/p> "o" .';

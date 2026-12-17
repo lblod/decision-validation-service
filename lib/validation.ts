@@ -6,6 +6,7 @@ import {
   validatePublication,
 } from '@lblod/lib-decision-validation';
 import type {
+  ClassCollection,
   ProcessedProperty,
   ValidatedPublication,
   ValidatedProperty,
@@ -20,20 +21,6 @@ import type { DocumentType } from './resource';
 if (typeof globalThis.fetch !== 'function') {
   throw new Error('global fetch is not available in this runtime');
 }
-
-export type ValidationError = {
-  url: string;
-  path: string;
-  messages: string[];
-  // The class the failing subject belongs to. A missing class is reported for
-  // the class itself, so that is the class it carries.
-  class?: string;
-  // The shape the failing subject was validated against: the property shape's
-  // URI for an error about a property, the subject's node shape otherwise.
-  // Absent when the shape is a blank node or the error is about the report as
-  // a whole (a maturity error, an undereferenced mandataris).
-  shape?: string;
-};
 
 // A property shape the publication was validated against, described once so
 // the minimized result's entries only need to name it.
@@ -78,13 +65,11 @@ export type MinimizedResult = {
   errors: MinimizedError[];
 };
 
-// The report the frontend consumes: the raw ValidatedPublication plus the
-// flattened errors derived from it (mirrors frontend-validation-tool), and the
-// minimized result that is stored. The SHACL report is only present when asked for, and
-// then as Turtle text.
+// A validation: the raw ValidatedPublication frontend-validation-tool renders,
+// and the minimized result that is stored. The SHACL report is only present
+// when asked for, and then as Turtle text.
 export type ValidationReport = {
   res: Omit<ValidatedPublication, 'shaclReport'> & { shaclReport?: string };
-  errors: ValidationError[];
   minimizedResult: MinimizedResult;
 };
 
@@ -100,8 +85,8 @@ const DOCUMENT_CLASS_URI = 'http://xmlns.com/foaf/0.1/Document';
      dereferences to enrich the publication (bestuursorganen, bestuurseenheden)
      may take before it fails with a TimeoutError
    returns:
-   - the same { res, errors } object the frontend builds, plus the minimized result
-     that is stored
+   - { res, minimizedResult }: the result the frontend renders, and the
+     minimized result that is stored
 */
 export async function validateDocumentType(
   document: Bindings[],
@@ -131,9 +116,8 @@ export async function validateDocumentType(
   const result = shaclReport
     ? { ...withoutShapes, shaclReport: await serializeRdfDataset(shaclReport) }
     : withoutShapes;
-  const errors = buildErrors(res);
   const minimizedResult = minimizeResult(res, documentType);
-  return { res: result, errors, minimizedResult };
+  return { res: result, minimizedResult };
 }
 
 /* Removes the example HTML from every property of every subject, recursing
@@ -229,7 +213,7 @@ export async function fetchPublicationWithRetry(
    - error: the last fetch error
    - documentType: the type the publication would have been validated as
    returns:
-   - { res, errors, minimizedResult } with the fetch failure as the only error
+   - { res, minimizedResult } with the fetch failure as the only error
 */
 export function buildFetchFailureReport(
   publicationUrl: string,
@@ -244,7 +228,6 @@ export function buildFetchFailureReport(
       classes: [],
       maturity: MaturityLevel.Niveau0,
     },
-    errors: [{ url: '', path: publicationUrl, messages: [message] }],
     minimizedResult: {
       documentType,
       maturity: null,
@@ -253,12 +236,6 @@ export function buildFetchFailureReport(
       errors: [{ message }],
     },
   };
-}
-
-function getLocalName(uri?: string): string {
-  if (!uri) return '';
-  const match = uri.match(/[#/]([^#/]+)$/);
-  return match?.[1] ?? uri;
 }
 
 function getPropertyErrorMessages(
@@ -277,17 +254,6 @@ function getPropertyErrorMessages(
   return isBlank ? ['Waarde mag niet leeg zijn'] : (value as string[]);
 }
 
-function createIndexOfUri(res: ValidatedPublication): Map<string, number> {
-  const indexOfUri = new Map<string, number>();
-  res.classes.forEach((classCollection) => {
-    classCollection.objects.forEach((object) => {
-      const objectIndex = classCollection.objects.indexOf(object) + 1;
-      indexOfUri.set(object.uri, objectIndex);
-    });
-  });
-  return indexOfUri;
-}
-
 function isCompliantObject(object: any): boolean {
   if (object.validCount !== object.totalCount) return false;
   if (object.sparqlValidationResults?.length) return false;
@@ -302,144 +268,6 @@ function hasCompliantDocument(collection: any): boolean {
     collection.classURI === DOCUMENT_CLASS_URI &&
     collection.objects.some(isCompliantObject)
   );
-}
-
-function getErrorsFromMaturityLevel(
-  res: ValidatedPublication,
-): ValidationError[] {
-  const errors: ValidationError[] = [];
-  Object.entries(res.maturityLevelReport ?? {}).forEach(([key, value]) => {
-    if (
-      key !== 'maturityLevel1Report' &&
-      key !== 'maturityLevel2Report' &&
-      key !== 'maturityLevel3Report'
-    ) {
-      return;
-    }
-    const report = value as specificMaturityLevelReport;
-    const maturityLevelString = `(Maturiteit: ${report.maturityLevel})`;
-
-    report.missingClasses.forEach((missingClass) => {
-      const classIndex = res.classes.findIndex(
-        (c) => c.classURI === missingClass,
-      );
-      if (classIndex !== -1) {
-        errors.push({
-          url: `#validationBlock-${classIndex + 1}`,
-          path: `${res.classes[classIndex]?.className ?? missingClass} ${maturityLevelString}`,
-          messages: ['Klasse niet gevonden'],
-          class: missingClass,
-        });
-      }
-    });
-    report.missingOptionalProperties.forEach((missing) => {
-      const classIndex = res.classes.findIndex(
-        (c) => c.classURI === missing.targetClass,
-      );
-      if (classIndex !== -1) {
-        errors.push({
-          url: `#validationBlock-${classIndex + 1}`,
-          path: `${res.classes[classIndex]?.className ?? missing.targetClass} ${maturityLevelString}`,
-          messages: ['Optionele eigenschap werd nergens gebruikt.'],
-          class: missing.targetClass,
-        });
-      }
-    });
-    report.mandatarissenThatAreNotDereferenced?.forEach((mandataris) => {
-      errors.push({
-        url: '',
-        path: `Mandataris ${maturityLevelString}`,
-        messages: [
-          `${mandataris} is geen correcte URI uit de mandatendatabank.`,
-        ],
-      });
-    });
-  });
-  return errors;
-}
-
-/* The class and shape an error carries, spread into the error.
-   The shape is the property's shape when the error is about a property (its
-   usedShape, the property shape's URI), otherwise the subject's (its node
-   shape). A shape is only written when it exists: a shape that is a blank node
-   gets none, since its label changes with every validation. Absent values are
-   left out rather than written as undefined, which would show up in the stored
-   JSON.
-   param:
-   - subject: the validated subject the error belongs to
-   - property: the validated property the error is about, if any
-   returns:
-   - { class, shape? }
-*/
-function classAndShape(
-  subject: ValidatedSubject,
-  property?: ValidatedProperty,
-): Pick<ValidationError, 'class' | 'shape'> {
-  const shape = property?.usedShape ?? subject.usedShape;
-  return shape ? { class: subject.class, shape } : { class: subject.class };
-}
-
-function buildErrors(res: ValidatedPublication): ValidationError[] {
-  const indexOfUri = createIndexOfUri(res);
-  let errors: ValidationError[] = [];
-
-  res.classes.forEach((obj, classIndex) => {
-    if (hasCompliantDocument(obj)) return;
-    obj.objects.forEach((object, objectIndex) => {
-      // An error on the subject itself is about its node shape.
-      const subject = classAndShape(object);
-      object.sparqlValidationResults?.forEach((sparqlResult) => {
-        const localName = getLocalName(sparqlResult.resultPath);
-        const maturityLevelString = sparqlResult.maturityLevel
-          ? `(Maturiteit: ${sparqlResult.maturityLevel})`
-          : '';
-        errors.push({
-          url: `#validationBlock-${classIndex + 1}-${objectIndex + 1}`,
-          path: `${object.className} ${indexOfUri.get(object.uri)} > ${localName} ${maturityLevelString}`,
-          messages: [sparqlResult.resultMessage],
-          ...subject,
-        });
-      });
-      object.properties.forEach((property, propertyIndex) => {
-        const newProperty = property as ValidatedProperty;
-        // An error about a property is about its property shape.
-        const propertySubject = classAndShape(object, newProperty);
-        let url = `#validationBlock-${classIndex + 1}-${objectIndex + 1}-${propertyIndex + 1}`;
-        if (!newProperty.valid) {
-          if (obj.count === 1) {
-            url = `#validationBlock-${classIndex + 1}-${propertyIndex + 1}`;
-          }
-          const maturityLevelString = newProperty.maturityLevel
-            ? `(Maturiteit: ${newProperty.maturityLevel})`
-            : '';
-          errors.push({
-            url,
-            path: `${object.className} ${indexOfUri.get(object.uri)} > ${property.name} ${maturityLevelString}`,
-            messages: getPropertyErrorMessages(
-              property.value,
-              newProperty.actualCount,
-              newProperty.maxCount,
-            ),
-            ...propertySubject,
-          });
-        }
-        newProperty.sparqlValidationResults?.forEach((sparqlResult) => {
-          const maturityLevelString = sparqlResult.maturityLevel
-            ? `(Maturiteit: ${sparqlResult.maturityLevel})`
-            : '';
-          errors.push({
-            url,
-            path: `${object.className} ${indexOfUri.get(object.uri)} > ${property.name} ${maturityLevelString}`,
-            messages: [sparqlResult.resultMessage],
-            ...propertySubject,
-          });
-        });
-      });
-    });
-  });
-
-  errors = errors.concat(getErrorsFromMaturityLevel(res));
-  return errors;
 }
 
 const BLOCK = '#validationBlock-';
@@ -481,7 +309,12 @@ function isSubject(value: unknown): value is ValidatedSubject {
    Every top-level subject is listed once, at its own block. A subject that is
    only reachable as a nested value (a mandataris present at the zitting) is
    listed once, at its first nested block. Errors in a Document class that
-   holds a conform document are left out, as the tool does.
+   holds a conform document are left out, nested subjects included, as the
+   tool does.
+   A class collection's own sparqlValidationResults are not listed: the library
+   only fills them with copies of the maturity-level report's missing classes
+   and unused optional properties, which maturityLevelErrors adds with their
+   class, path, shape and level.
    param:
    - res: the validation result
    - documentType: the type the publication was validated as
@@ -492,117 +325,197 @@ export function minimizeResult(
   res: ValidatedPublication,
   documentType: DocumentType,
 ): MinimizedResult {
-  const minimized: MinimizedResult = {
-    documentType,
-    maturity: res.maturity ?? null,
-    shapes: {},
-    valid: [],
-    errors: [],
-  };
-  const topLevel = new Set(
-    res.classes.flatMap((collection) => collection.objects.map((o) => o.uri)),
-  );
-  const seen = new Set<string>();
-
-  const visit = (
-    subject: ValidatedSubject,
-    url: string,
-    reportErrors: boolean,
-  ) => {
-    if (reportErrors) {
-      subject.sparqlValidationResults?.forEach((result) => {
-        minimized.errors.push({
-          message: result.resultMessage,
-          url,
-          ...(subject.usedShape ? { shape: subject.usedShape } : {}),
-          class: subject.class,
-          ...(result.maturityLevel
-            ? { maturityLevel: result.maturityLevel }
-            : {}),
-        });
-      });
-    }
-    subject.properties.forEach((property, propertyIndex) => {
-      const propertyUrl = `${url}-${propertyIndex + 1}`;
-      if (isValidatedProperty(property)) {
-        const shape = shapeKey(subject, property);
-        minimized.shapes[shape] ??= {
-          class: subject.class,
-          className: subject.className,
-          property: property.name,
-          path: property.path,
-          ...(property.maturityLevel
-            ? { maturityLevel: property.maturityLevel }
-            : {}),
-        };
-        const sparqlResults = property.sparqlValidationResults ?? [];
-        if (!property.valid) {
-          if (reportErrors) {
-            invalidPropertyErrors(property).forEach((error) => {
-              minimized.errors.push({ ...error, url: propertyUrl, shape });
-            });
-          }
-        } else if (property.actualCount > 0 && sparqlResults.length === 0) {
-          minimized.valid.push({ shape, url: propertyUrl });
-        }
-        if (reportErrors) {
-          sparqlResults.forEach((result) => {
-            minimized.errors.push({
-              message: result.resultMessage,
-              url: propertyUrl,
-              shape,
-              ...(result.maturityLevel
-                ? { maturityLevel: result.maturityLevel }
-                : {}),
-            });
-          });
-        }
-      }
-      (property.value as unknown[]).forEach((value, valueIndex) => {
-        if (
-          !isSubject(value) ||
-          topLevel.has(value.uri) ||
-          seen.has(value.uri)
-        ) {
-          return;
-        }
-        seen.add(value.uri);
-        visit(value, `${propertyUrl}-${valueIndex + 1}`, true);
-      });
-    });
+  const context: MinimizeContext = {
+    minimizedResult: {
+      documentType,
+      maturity: res.maturity ?? null,
+      shapes: {},
+      valid: [],
+      errors: [],
+    },
+    topLevelSubjectUris: new Set(
+      res.classes.flatMap((collection) =>
+        collection.objects.map((subject) => subject.uri),
+      ),
+    ),
+    listedNestedSubjectUris: new Set(),
   };
 
   res.classes.forEach((collection, classIndex) => {
-    const classUrl = `${BLOCK}${classIndex + 1}`;
-    const reportErrors = !hasCompliantDocument(collection);
-    if (reportErrors) {
-      collection.sparqlValidationResults?.forEach((result) => {
-        minimized.errors.push({
-          message: result.resultMessage,
-          url: classUrl,
-          class: collection.classURI,
-          ...(result.maturityLevel
-            ? { maturityLevel: result.maturityLevel }
-            : {}),
-        });
-      });
-    }
+    const includeErrors = !hasCompliantDocument(collection);
     collection.objects.forEach((subject, objectIndex) => {
-      const url =
-        collection.count === 1 ? classUrl : `${classUrl}-${objectIndex + 1}`;
-      visit(subject, url, reportErrors);
+      const subjectUrl = subjectBlockUrl(collection, classIndex, objectIndex);
+      addSubject(context, subject, subjectUrl, includeErrors);
     });
   });
 
-  minimized.errors.push(...maturityLevelErrors(res, minimized.shapes));
-  return minimized;
+  const { minimizedResult } = context;
+  minimizedResult.errors.push(
+    ...maturityLevelErrors(res, minimizedResult.shapes),
+  );
+  return minimizedResult;
+}
+
+// What minimizeResult builds up while it walks the result.
+type MinimizeContext = {
+  minimizedResult: MinimizedResult;
+  // Subjects listed at their own block, so never again as a nested value.
+  topLevelSubjectUris: Set<string>;
+  // Subjects only reachable as a nested value that are already listed.
+  listedNestedSubjectUris: Set<string>;
+};
+
+/* The fragment of a top-level subject's block: C-O, or C when its class holds
+   a single subject.
+*/
+function subjectBlockUrl(
+  collection: ClassCollection,
+  classIndex: number,
+  objectIndex: number,
+): string {
+  const classBlockUrl = `${BLOCK}${classIndex + 1}`;
+  return collection.count === 1
+    ? classBlockUrl
+    : `${classBlockUrl}-${objectIndex + 1}`;
+}
+
+/* Lists a subject: the errors on its node shape, then each property's
+   occurrences, then the nested subjects among the property's values.
+   param:
+   - context: what is built up so far
+   - subject: the subject to list
+   - subjectUrl: the fragment of the subject's block
+   - includeErrors: false to list only valid occurrences (a conform document)
+*/
+function addSubject(
+  context: MinimizeContext,
+  subject: ValidatedSubject,
+  subjectUrl: string,
+  includeErrors: boolean,
+) {
+  if (includeErrors) {
+    subject.sparqlValidationResults?.forEach((result) => {
+      context.minimizedResult.errors.push({
+        message: result.resultMessage,
+        url: subjectUrl,
+        ...(subject.usedShape ? { shape: subject.usedShape } : {}),
+        class: subject.class,
+        ...withMaturityLevel(result.maturityLevel),
+      });
+    });
+  }
+  subject.properties.forEach((property, propertyIndex) => {
+    const propertyUrl = `${subjectUrl}-${propertyIndex + 1}`;
+    if (isValidatedProperty(property)) {
+      addPropertyOccurrences(
+        context,
+        subject,
+        property,
+        propertyUrl,
+        includeErrors,
+      );
+    }
+    addNestedSubjects(context, property, propertyUrl, includeErrors);
+  });
+}
+
+/* Describes a property's shape in the minimized result, once.
+   returns:
+   - the key the shape is listed under
+*/
+function registerShape(
+  context: MinimizeContext,
+  subject: ValidatedSubject,
+  property: ValidatedProperty,
+): string {
+  const shape = shapeKey(subject, property);
+  context.minimizedResult.shapes[shape] ??= {
+    class: subject.class,
+    className: subject.className,
+    property: property.name,
+    path: property.path,
+    ...withMaturityLevel(property.maturityLevel),
+  };
+  return shape;
+}
+
+/* Lists a property of a subject: valid when it passed, has a value and no
+   SPARQL result; otherwise an error per invalid value or count, and per SPARQL
+   result. An optional property without a value is neither.
+   param:
+   - context: what is built up so far
+   - subject: the subject the property belongs to
+   - property: the validated property
+   - propertyUrl: the fragment of the property's block
+   - includeErrors: false to list only a valid occurrence
+*/
+function addPropertyOccurrences(
+  context: MinimizeContext,
+  subject: ValidatedSubject,
+  property: ValidatedProperty,
+  propertyUrl: string,
+  includeErrors: boolean,
+) {
+  const { minimizedResult } = context;
+  const shape = registerShape(context, subject, property);
+  const sparqlResults = property.sparqlValidationResults ?? [];
+  if (property.valid && property.actualCount > 0 && !sparqlResults.length) {
+    minimizedResult.valid.push({ shape, url: propertyUrl });
+  }
+  if (!includeErrors) return;
+  if (!property.valid) {
+    invalidPropertyErrors(property).forEach((error) => {
+      minimizedResult.errors.push({ ...error, url: propertyUrl, shape });
+    });
+  }
+  sparqlResults.forEach((result) => {
+    minimizedResult.errors.push({
+      message: result.resultMessage,
+      url: propertyUrl,
+      shape,
+      ...withMaturityLevel(result.maturityLevel),
+    });
+  });
+}
+
+/* Lists the subjects among a property's values that are not listed elsewhere:
+   not a top-level subject, and not already listed under another property.
+   Each gets the block <property>-V, V its position among all values.
+   param:
+   - context: what is built up so far
+   - property: the property whose values to look at
+   - propertyUrl: the fragment of the property's block
+   - includeErrors: passed on, so a conform document's nested subjects are
+     left out like the document itself
+*/
+function addNestedSubjects(
+  context: MinimizeContext,
+  property: ValidatedProperty | ProcessedProperty,
+  propertyUrl: string,
+  includeErrors: boolean,
+) {
+  (property.value as unknown[]).forEach((value, valueIndex) => {
+    if (!isSubject(value)) return;
+    if (context.topLevelSubjectUris.has(value.uri)) return;
+    if (context.listedNestedSubjectUris.has(value.uri)) return;
+    context.listedNestedSubjectUris.add(value.uri);
+    const nestedSubjectUrl = `${propertyUrl}-${valueIndex + 1}`;
+    addSubject(context, value, nestedSubjectUrl, includeErrors);
+  });
+}
+
+// A maturity level spread into an entry, left out rather than undefined.
+function withMaturityLevel(maturityLevel?: string): { maturityLevel?: string } {
+  return maturityLevel ? { maturityLevel } : {};
 }
 
 /* The errors of an invalid property, as text. getPropertyErrorMessages (the
    frontend's) returns a fixed message for too many values or an empty value,
-   but otherwise the values themselves, which can be nested subjects. Those are
-   turned into one "invalid value" error per value, naming the value (a nested
-   subject by its URI), so a stored message is always text.
+   but otherwise the values themselves, which can be nested subjects. With no
+   value found, those values are the library's placeholder ("Waarde niet
+   gevonden"), which is the message. Otherwise they are the offending values:
+   one "invalid value" error per value, naming it (a nested subject by its
+   URI), so a stored message is always text.
    param:
    - property: the invalid property
    returns:
@@ -616,8 +529,8 @@ function invalidPropertyErrors(
     property.actualCount,
     property.maxCount,
   );
-  if (messages !== property.value) {
-    return messages.map((message) => ({ message }));
+  if (messages !== property.value || property.actualCount === 0) {
+    return messages.map((message) => ({ message: String(message) }));
   }
   return (property.value as unknown[]).map((value) => ({
     message: 'Ongeldige waarde',
@@ -662,9 +575,7 @@ function maturityLevelErrors(
       return;
     }
     const report = value as specificMaturityLevelReport;
-    const level = report.maturityLevel
-      ? { maturityLevel: report.maturityLevel }
-      : {};
+    const level = withMaturityLevel(report.maturityLevel);
     report.missingClasses.forEach((missingClass) => {
       errors.push({
         message: 'Klasse niet gevonden',

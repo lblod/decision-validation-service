@@ -82,7 +82,7 @@ app.get('/status', function (req, res) {
    from the resource's prov:wasDerivedFrom URL.
    Query parameters:
    - uri: the resource to validate
-   - includeResult: return { res, errors, minimizedResult } instead of the minimized result;
+   - includeResult: return { res, minimizedResult } instead of the minimized result;
      res is the full result, which repeats every subject with its nested values
      and runs into megabytes for a large publication
    - includeShapes: also return the SHACL report (as a Turtle string), in res
@@ -138,7 +138,7 @@ app.get('/validate', async function (req, res, next) {
       await storeReport(report, {
         subject: uri,
         source: info.derivedFrom,
-        conforms: report.errors.length === 0,
+        conforms: report.minimizedResult.errors.length === 0,
         durationMs,
       });
     }

@@ -9,7 +9,7 @@ Given a resource URI, the service:
 1. Infers the document type (`Agenda`, `Besluitenlijst` or `Notulen`) from the triplestore, preferring the resource's `rdf:type` and falling back to an incoming `besluit:heeftAgenda` / `besluit:heeftBesluitenlijst` / `besluit:heeftNotulen` relation.
 2. Reads the resource's `prov:wasDerivedFrom`, which points at the published RDFa.
 3. Fetches and validates that RDFa against the shape matching the type, using [`@lblod/lib-decision-validation`](https://www.npmjs.com/package/@lblod/lib-decision-validation).
-4. Returns the `minimizedResult` that is stored (see [The stored minimized result](#the-stored-minimized-result)); `/validate` returns `{ res, errors, minimizedResult }` instead when asked for: the raw `ValidatedPublication` (`res`) plus the flattened `errors` list, exactly as the frontend builds it.
+4. Returns the minimized result that is stored (see [The stored minimized result](#the-stored-minimized-result)): every valid and failing occurrence with a link to it in the validation tool, not the full result the tool renders. `/validate` returns `{ res, minimizedResult }` instead when asked for, with `res` the raw `ValidatedPublication`.
 
 Type inference:
 
@@ -199,10 +199,6 @@ only entry: `{ documentType, maturity: null, shapes: {}, valid: [], errors:
 It is stored like any other report, so since the resource now has a report, it
 is not picked up again.
 
-Each error in `errors` carries the class of the failing subject, and its
-`shape`: the URI of the property shape for an error about a property, the node
-shape otherwise, and none when the shape is a blank node.
-
 Any other error (validation itself, storing the report) is logged and leaves
 the resource without a report, so a later run tries again.
 
@@ -284,15 +280,17 @@ Returns `{ "status": "ok" }`.
 
 ### `GET /validate?uri=<resource-uri>`
 
-Validates the publication the resource was derived from. It returns the report
-and, by default, does not store it: the cron and delta runs write the reports
+Validates the publication the resource was derived from. It returns the
+minimized result (see [The stored minimized result](#the-stored-minimized-result)),
+not the full result frontend-validation-tool renders, and, by default, does
+not store it: the cron and delta runs write the reports
 (see [Stored reports](#stored-reports)). With `STORE_ON_VALIDATE=true` the
 endpoint also stores the report, which marks the resource as already validated
 for the cron.
 
 - `uri` (required): the resource to validate, URL-encoded.
 - `includeResult` (optional): when `true`, the response is
-  `{ res, errors, minimizedResult }` instead of only the minimized result. `res` is the full
+  `{ res, minimizedResult }` instead of only the minimized result. `res` is the full
   result, which repeats every subject with its nested values (9.7 MB for one
   Notulen), so it is left out by default. It is never stored.
 - `includeShapes` (optional): when `true`, the report's `res.shaclReport` is
@@ -308,7 +306,7 @@ Responses:
 - `200` with the minimized result (see [The stored minimized result](#the-stored-minimized-result)), the
   same object that is stored, when the resource has a `prov:wasDerivedFrom`
   and a known type (or relation); with `includeResult=true`,
-  `{ res, errors, minimizedResult }`.
+  `{ res, minimizedResult }`.
 - `400` when `uri` is missing.
 - `404` when the resource is not ours to validate: it does not exist, or it has no `prov:wasDerivedFrom`. A missing `prov:wasDerivedFrom` is treated as nonexistent.
 - `422` when the resource has a `prov:wasDerivedFrom` but no known document type and no incoming relation.
@@ -358,7 +356,7 @@ Every successful validation writes one resource to the reports graph:
   sh:conforms true^^xsd:boolean ;
   ext:validationDurationMs 4520^^xsd:integer ;
   dct:created "2026-12-04T10:20:30.000Z"^^xsd:dateTime ;
-  ext:libDecisionValidationJSON "<json of the report>" .
+  ext:libDecisionValidationJSON "<the minimized result, as JSON>" .
 ```
 
 - `prov:wasGeneratedBy` is the service's own `SERVICE_URI`, which ends in the
@@ -376,12 +374,14 @@ Every successful validation writes one resource to the reports graph:
   lookup query. The value is the same one the debug log shows.
 - `dct:subject` is the `uri` that was passed to `/validate`, and the resource
   the batch validated.
-- `sh:conforms` is `true` when the flattened `errors` list is empty.
+- `sh:conforms` is `true` when the minimized result has no `errors`.
 - `ext:fetchFailed true` marks a report written because the publication could
   not be fetched. It is left out of a report of a real validation.
 - `ext:libDecisionValidationJSON` holds the report's minimized result (see
   [The stored minimized result](#the-stored-minimized-result)), written with
-  `sparqlEscapeString`. The full result (`res`), the per-property `example`
+  `sparqlEscapeString`. It is not the `ValidatedPublication` that
+  frontend-validation-tool renders: it only lists the occurrences and links
+  to them, and the tool validates the publication again to show the details. The full result (`res`), the per-property `example`
   HTML and the SHACL report are never stored: `res` repeats every subject and
   its nested values in full, which made the literal grow with the
   publication's content (9.7 MB for one Notulen) and crashed sparql-parser on
@@ -429,14 +429,18 @@ the Notulen that was 9.7 MB as `res`).
 - `errors`: one entry per failing occurrence and message: an invalid
   cardinality (too many values, or an empty value), an invalid value
   (`Ongeldige waarde`, naming the `value`, a nested subject by its URI), a
-  SPARQL result on a property (`shape`) or on a subject
-  (`class`, and its node shape when it has one), and the maturity-level
+  SPARQL result on a property or on a subject, and the maturity-level
   errors: a class that was not found, an optional property no subject used
   (which also names its shape when one is listed for that class and path), and
-  a mandataris that is not a URI from the mandatendatabank. An error carries
+  a mandataris that is not a URI from the mandatendatabank. A missing class or
+  unused optional property is listed once, from the maturity-level report: the
+  library also copies it onto the class as a SPARQL result, which is left out.
+  An error about a property always names its `shape` (a blank-node shape by
+  its class and path key, as in `shapes`); an error about a subject names its
+  `class`, and its node shape when that has a URI. An error carries
   `maturityLevel` when it has its own level; otherwise its shape's level
   applies. Errors in a Document class that holds a conform document are left
-  out, as the tool does.
+  out, including those of the subjects nested in it, as the tool does.
 
 #### Linking to the validation tool
 
@@ -466,8 +470,10 @@ A consumer works out the share of rules passed per level from `shapes` and
 `errors` (`maturityLevelScores` in `lib/validation.ts` is the reference):
 
 - Every shape with a `maturityLevel` is one rule of that level. It fails when
-  any error names it; an optional property without a value is not an error,
-  so its shape passes.
+  any error names it. An optional property without a value on one subject is
+  not an error, but when no subject uses it at all the maturity-level report
+  adds `Optionele eigenschap werd nergens gebruikt.` naming that shape, so the
+  rule fails at its level.
 - An error with a `maturityLevel` that names no listed shape (a missing class,
   an error on a subject's node shape, a mandataris) is a failed rule of its
   level, counted once per class, shape, path and message.
@@ -494,12 +500,12 @@ npm run test:types   # typecheck the tests (the build tsconfig excludes them)
 ```
 
 - `test/resource.test.ts`: type inference against a dataset (type first, relation fallback, neither, missing `prov:wasDerivedFrom`).
-- `test/validation.test.ts`: flattening of a `ValidatedPublication` into the frontend's `errors` list, with the class of the subject each error is about and the shape: the property shape for a property error, the node shape otherwise, and none without one. Also the stored minimized result: the fragment of every valid and failing occurrence (a class with a single subject, a class with several, a nested-only subject at its value position), a top-level subject listed once even when nested elsewhere, an optional property without a value listed only as a shape, a blank-node shape keyed by class and path, SPARQL results one per message, the conform-document skip, the maturity-level errors, and the rule counts per maturity level.
+- `test/validation.test.ts`: the stored minimized result: the fragment of every valid and failing occurrence (a class with a single subject, a class with several, a nested-only subject at its value position), a top-level subject listed once even when nested elsewhere, an optional property without a value listed only as a shape, a blank-node shape keyed by class and path, a missing property and an empty value with the tool's message, an invalid value named as text, SPARQL results one per message, the conform-document skip (nested subjects included), the maturity-level errors (a missing class or unused optional property once, not again as the library's copy on the class), and the rule counts per maturity level. Also what `validateDocumentType` asks the library for and returns (`res` and the minimized result only).
 - `test/blueprints.test.ts`: the real library resolves each document type to a shape.
-- `test/reports.test.ts`: the `ext:libDecisionValidationJSON` serialisation (only the minimized result, never `res`, the errors list or the SHACL report), the graph/prefixes of the stored report, the source it records, that no `sh:sourceShape` is written, and the pointer written for a reused report.
+- `test/reports.test.ts`: the `ext:libDecisionValidationJSON` serialisation (only the minimized result, never `res` or the SHACL report), the graph/prefixes of the stored report, the source it records, that no `sh:sourceShape` is written, and the pointer written for a reused report.
 - `test/batch-query.test.ts`: which resources the cron picks up (known type/relation, no report from this service in the reports graph, limit, reports from another service ignored, a report of the same source offered for reuse including a fetch-failure one, a pointer report not offered) and in which order (newest `dct:created`/`geplandeStart` first, undated last, the newest kept under the limit, the delta listing left in its own order).
 - `test/delta-subjects-query.test.ts`: the same query limited to a list of subjects (only listed subjects, its subjects in one `VALUES` clause, unknown subjects and subjects with a report left out, a report of the same source offered for reuse).
-- `test/batch.test.ts`: the batch itself: validates one resource at a time, writes a fetch-failure report, fails a resource listed without a document type, leaves a resource without a report when validation fails, keeps going after a failure, writes a pointer report instead of validating when the source was already validated, and reuses a report generated earlier in the same batch (reading it back from the store). Also the delta check: nothing without subjects, only the subjects that need a report, no failing of a subject without a type, and the subjects looked up `SUBJECT_LOOKUP_BATCH_SIZE` at a time.
+- `test/batch.test.ts`: the batch itself: validates one resource at a time, stores a report with errors in its minimized result as not conforming, writes a fetch-failure report, fails a resource listed without a document type, leaves a resource without a report when validation fails, keeps going after a failure, writes a pointer report instead of validating when the source was already validated, and reuses a report generated earlier in the same batch (reading it back from the store). Also the delta check: nothing without subjects, only the subjects that need a report, no failing of a subject without a type, and the subjects looked up `SUBJECT_LOOKUP_BATCH_SIZE` at a time.
 - `test/delta.test.ts`: reading a delta message: the subjects of the inserts and deletes, deduplicated, predicates, objects and blank nodes left out, the expanded `@id` form, a body that is not a change list.
 - `test/pending.test.ts`: the set of subjects waiting to be checked: every arrival kept, duplicates kept once, taking empties it, a subject arriving during a run waits for the next.
 - `test/fetch-retry.test.ts`: the retry policy: the library's `fetchDocument` with the configured timeout, at most `maxAttempts` fetches, an interval between attempts, the last error rethrown, a timed-out attempt retried.

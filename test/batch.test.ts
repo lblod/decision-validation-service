@@ -37,7 +37,6 @@ const { validateBatch, validateDeltaSubjects } = await import('../lib/batch');
 
 const OK_REPORT: ValidationReport = {
   res: { classes: [], maturity: 'Niveau 0' as never },
-  errors: [],
   minimizedResult: {
     documentType: 'Agenda',
     maturity: 'Niveau 0',
@@ -112,6 +111,27 @@ describe('validateBatch', () => {
     expect(summary()).toContain('1 resource(s): 1 validated');
   });
 
+  test('stores a report with errors in its minimized result as not conforming', async () => {
+    setUp([resource('http://example.org/a')]);
+    const failing: ValidationReport = {
+      ...OK_REPORT,
+      minimizedResult: {
+        ...OK_REPORT.minimizedResult,
+        errors: [
+          { message: 'Waarde niet gevonden', url: '#validationBlock-1' },
+        ],
+      },
+    };
+    validateDocumentType.mockResolvedValue(failing);
+
+    await validateBatch();
+
+    expect(storeReport).toHaveBeenCalledWith(
+      failing,
+      expect.objectContaining({ conforms: false }),
+    );
+  });
+
   test('reports how long generating the report took', async () => {
     setUp([resource('http://example.org/a')]);
 
@@ -172,13 +192,6 @@ describe('validateBatch', () => {
     // The stored report states the fetch failed; no publication was parsed, so
     // it carries no SHACL report.
     const report = storeReport.mock.calls[0][0] as ValidationReport;
-    expect(report.errors).toEqual([
-      {
-        url: '',
-        path: 'http://example.org/a/publication.html',
-        messages: ['Failed to fetch the publication: ECONNREFUSED'],
-      },
-    ]);
     expect(report.res.shaclReport).toBeUndefined();
     // What is stored: the minimized result, with the failure as its only error.
     expect(report.minimizedResult).toEqual({
@@ -226,8 +239,11 @@ describe('validateBatch', () => {
       fetchFailed: true,
     });
     const report = storeReport.mock.calls[0][0] as ValidationReport;
-    expect(report.errors[0].messages).toEqual([
-      'Failed to fetch the publication: The operation was aborted due to timeout',
+    expect(report.minimizedResult.errors).toEqual([
+      {
+        message:
+          'Failed to fetch the publication: The operation was aborted due to timeout',
+      },
     ]);
   });
 

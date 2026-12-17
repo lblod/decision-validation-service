@@ -119,7 +119,7 @@ async function validateResource(
   await storeReport(report, {
     subject: uri,
     source: info.derivedFrom,
-    conforms: report.errors.length === 0,
+    conforms: report.minimizedResult.errors.length === 0,
     fetchFailed,
     durationMs,
   });

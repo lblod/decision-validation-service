@@ -47,7 +47,6 @@ vi.mock('../lib/validation', () => ({
   fetchPublicationWithRetry: async () => [],
   validateDocumentType: async () => ({
     res: { classes: [], maturity: 'Niveau 0' },
-    errors: [],
     minimizedResult: MINIMIZED,
   }),
 }));
@@ -101,7 +100,6 @@ describe('GET /validate', () => {
 
     expect(res.send).toHaveBeenCalledWith({
       res: { classes: [], maturity: 'Niveau 0' },
-      errors: [],
       minimizedResult: MINIMIZED,
     });
   });

@@ -83,7 +83,10 @@ vi.mock('../lib/reports', () => ({ storeReport: async () => null }));
 vi.mock('../lib/resource', () => ({ getResourceInfo: async () => undefined }));
 vi.mock('../lib/validation', () => ({
   fetchPublicationWithRetry: async () => [],
-  validateDocumentType: async () => ({ res: {}, errors: [] }),
+  validateDocumentType: async () => ({
+    res: {},
+    minimizedResult: { errors: [] },
+  }),
 }));
 
 // A delta change with one inserted subject.
