@@ -75,15 +75,20 @@ app.get('/status', function (req, res) {
 });
 
 /* Validates the publication a resource was derived from. This is a debug
-   endpoint: it returns the report and, unless STORE_ON_VALIDATE is set, does
-   not store it.
+   endpoint: it returns the minimized result (what gets stored) and, unless
+   STORE_ON_VALIDATE is set, does not store it.
    The resource's type (or, if it has no known type, the relation pointing to
    it) decides which shape it is validated against. The publication is fetched
    from the resource's prov:wasDerivedFrom URL.
    Query parameters:
    - uri: the resource to validate
-   - includeShapes: also return the SHACL report (as a Turtle string)
-   - includeExamples: keep the per-property example HTML
+   - includeResult: return { res, minimizedResult } instead of the minimized result;
+     res is the full result, which repeats every subject with its nested values
+     and runs into megabytes for a large publication
+   - includeShapes: also return the SHACL report (as a Turtle string), in res
+   - includeExamples: keep the per-property example HTML, in res
+   includeShapes and includeExamples only affect res, so either one also
+   returns the full result.
 */
 app.get('/validate', async function (req, res, next) {
   const uri = req.query.uri;
@@ -113,9 +118,13 @@ app.get('/validate', async function (req, res, next) {
       intervalMs: FETCH_RETRY_INTERVAL_MS,
       timeoutMs: FETCH_TIMEOUT_MS,
     });
+    const includeShapes = req.query.includeShapes === 'true';
+    const includeExamples = req.query.includeExamples === 'true';
+    const includeResult =
+      req.query.includeResult === 'true' || includeShapes || includeExamples;
     const report = await validateDocumentType(document, info.type, {
-      includeShapes: req.query.includeShapes === 'true',
-      includeExamples: req.query.includeExamples === 'true',
+      includeShapes,
+      includeExamples,
       fetchTimeoutMs: FETCH_TIMEOUT_MS,
     });
     const durationMs = performance.now() - start;
@@ -129,7 +138,7 @@ app.get('/validate', async function (req, res, next) {
       await storeReport(report, {
         subject: uri,
         source: info.derivedFrom,
-        conforms: report.errors.length === 0,
+        conforms: report.minimizedResult.errors.length === 0,
         durationMs,
       });
     }
@@ -138,7 +147,7 @@ app.get('/validate', async function (req, res, next) {
     // is timed from before getResourceInfo.
     debug(`report for ${uri} generated in ${formatDuration(durationMs)}`);
 
-    return res.send(report);
+    return res.send(includeResult ? report : report.minimizedResult);
   } catch (e) {
     error(`Validation of ${uri} failed:`, e instanceof Error ? e.stack : e);
     return next(e);

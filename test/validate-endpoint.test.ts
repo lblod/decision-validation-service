@@ -36,11 +36,18 @@ vi.mock('../lib/resource', () => ({
     derivedFrom: 'http://example.org/a/publication.html',
   }),
 }));
+const MINIMIZED = {
+  documentType: 'Agenda',
+  maturity: 'Niveau 0',
+  rules: {},
+  valid: [],
+  errors: [],
+};
 vi.mock('../lib/validation', () => ({
   fetchPublicationWithRetry: async () => [],
   validateDocumentType: async () => ({
     res: { classes: [], maturity: 'Niveau 0' },
-    errors: [],
+    minimizedResult: MINIMIZED,
   }),
 }));
 
@@ -71,17 +78,52 @@ describe('GET /validate', () => {
     delete process.env.STORE_ON_VALIDATE;
   });
 
-  test('returns the report without storing it by default', async () => {
+  test('returns only the minimized result, without storing it, by default', async () => {
     const handler = await loadHandler();
     const res = fakeResponse();
 
     await handler(request, res, vi.fn());
 
     expect(storeReport).not.toHaveBeenCalled();
-    expect(res.send).toHaveBeenCalledWith(
-      expect.objectContaining({ errors: [] }),
-    );
+    expect(res.send).toHaveBeenCalledWith(MINIMIZED);
   });
+
+  test('returns the full result with includeResult=true', async () => {
+    const handler = await loadHandler();
+    const res = fakeResponse();
+
+    await handler(
+      { query: { ...request.query, includeResult: 'true' } },
+      res,
+      vi.fn(),
+    );
+
+    expect(res.send).toHaveBeenCalledWith({
+      res: { classes: [], maturity: 'Niveau 0' },
+      minimizedResult: MINIMIZED,
+    });
+  });
+
+  test.each(['includeShapes', 'includeExamples'])(
+    'returns the full result with %s=true, since it only affects res',
+    async (parameter) => {
+      const handler = await loadHandler();
+      const res = fakeResponse();
+
+      await handler(
+        { query: { ...request.query, [parameter]: 'true' } },
+        res,
+        vi.fn(),
+      );
+
+      expect(res.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          res: expect.anything(),
+          minimizedResult: MINIMIZED,
+        }),
+      );
+    },
+  );
 
   test('stores the report when STORE_ON_VALIDATE is true', async () => {
     process.env.STORE_ON_VALIDATE = 'true';

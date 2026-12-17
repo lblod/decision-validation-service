@@ -26,9 +26,27 @@ function report(): ValidationReport {
       classes: [],
       maturity: MaturityLevel.Niveau0,
     },
-    errors: [
-      { url: '#validationBlock-1', path: 'Document > titel', messages: ['x'] },
-    ],
+    minimizedResult: {
+      documentType: 'Notulen',
+      maturity: 'Niveau 0',
+      rules: {
+        'http://example.org/shapes/titel': {
+          class: 'http://xmlns.com/foaf/0.1/Document',
+          className: 'Document',
+          property: 'titel',
+          path: 'http://purl.org/dc/terms/title',
+          maturityLevel: 'Niveau 1',
+        },
+      },
+      valid: [],
+      errors: [
+        {
+          message: 'x',
+          url: '#validationBlock-1-1',
+          rule: 'http://example.org/shapes/titel',
+        },
+      ],
+    },
   };
 }
 
@@ -89,21 +107,31 @@ function reportWithShapes(): ValidationReport {
 }
 
 describe('reportToJson', () => {
-  test('serialises the report as JSON', async () => {
+  test('serialises only the minimized result', async () => {
     const source = report();
     const parsed = JSON.parse(await reportToJson(source));
 
-    expect(parsed.errors).toEqual(source.errors);
-    expect(parsed.res.classes).toEqual([]);
-    expect(parsed.res.maturity).toBe('Niveau 0');
+    expect(parsed).toEqual(source.minimizedResult);
   });
 
-  test('never stores the SHACL report', async () => {
-    const source = report();
+  test('never stores the full result or the SHACL report', async () => {
+    const source = reportWithShapes();
     source.res.shaclReport =
       '<http://example.org/s> <http://example.org/p> "o" .';
     const parsed = JSON.parse(await reportToJson(source));
-    expect(parsed.res).not.toHaveProperty('shaclReport');
+
+    expect(parsed).not.toHaveProperty('res');
+    expect(Object.keys(parsed).sort()).toEqual([
+      'documentType',
+      'errors',
+      'maturity',
+      'rules',
+      'valid',
+    ]);
+    // Nothing of the subjects' content ends up in the literal.
+    const json = await reportToJson(source);
+    expect(json).not.toContain('http://example.org/agendapunt/1');
+    expect(json).not.toContain('<http://example.org/s>');
   });
 });
 

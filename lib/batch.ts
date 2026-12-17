@@ -119,7 +119,7 @@ async function validateResource(
   await storeReport(report, {
     subject: uri,
     source: info.derivedFrom,
-    conforms: report.errors.length === 0,
+    conforms: report.minimizedResult.errors.length === 0,
     fetchFailed,
     durationMs,
   });
@@ -179,7 +179,11 @@ async function fetchAndValidate(
     document = await fetchWithConfiguredRetries(info.derivedFrom);
   } catch (error) {
     return {
-      report: buildFetchFailureReport(info.derivedFrom, error),
+      report: buildFetchFailureReport(
+        info.derivedFrom,
+        error,
+        info.type as DocumentType,
+      ),
       fetchFailed: true,
     };
   }
