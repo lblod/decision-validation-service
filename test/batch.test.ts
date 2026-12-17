@@ -40,8 +40,7 @@ const OK_REPORT: ValidationReport = {
   minimizedResult: {
     documentType: 'Agenda',
     maturity: 'Niveau 0',
-    shapes: {},
-    constraints: {},
+    rules: {},
     valid: [],
     errors: [],
   },
@@ -198,8 +197,7 @@ describe('validateBatch', () => {
     expect(report.minimizedResult).toEqual({
       documentType: 'Agenda',
       maturity: null,
-      shapes: {},
-      constraints: {},
+      rules: {},
       valid: [],
       errors: [{ message: 'Failed to fetch the publication: ECONNREFUSED' }],
     });

@@ -39,8 +39,7 @@ vi.mock('../lib/resource', () => ({
 const MINIMIZED = {
   documentType: 'Agenda',
   maturity: 'Niveau 0',
-  shapes: {},
-  constraints: {},
+  rules: {},
   valid: [],
   errors: [],
 };

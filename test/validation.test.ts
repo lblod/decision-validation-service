@@ -120,7 +120,7 @@ describe('validateDocumentType', () => {
       {
         message: 'Waarde niet gevonden',
         url: '#validationBlock-1-1',
-        shape: `${DOCUMENT} http://www.w3.org/1999/02/22-rdf-syntax-ns#type`,
+        rule: `${DOCUMENT} http://www.w3.org/1999/02/22-rdf-syntax-ns#type`,
       },
     ]);
   });
@@ -350,16 +350,16 @@ describe('minimizeResult', () => {
     expect(minimized.maturity).toBe('Niveau 1');
     expect(minimized.valid).toEqual([
       // The zitting (single subject of class 1): C-P.
-      { shape: `${SHAPES}behandelt`, url: '#validationBlock-1-1' },
-      { shape: `${SHAPES}heeftAanwezigeBijStart`, url: '#validationBlock-1-2' },
+      { rule: `${SHAPES}behandelt`, url: '#validationBlock-1-1' },
+      { rule: `${SHAPES}heeftAanwezigeBijStart`, url: '#validationBlock-1-2' },
       // The mandataris is only reachable as a value: its block is nested under
       // the property, at the value's position (the literal counts too).
       {
-        shape: `${SHAPES}isBestuurlijkeAliasVan`,
+        rule: `${SHAPES}isBestuurlijkeAliasVan`,
         url: '#validationBlock-1-2-2-1',
       },
       // Agendapunten (class 2 holds two subjects): C-O-P.
-      { shape: `${SHAPES}titel`, url: '#validationBlock-2-1-2' },
+      { rule: `${SHAPES}titel`, url: '#validationBlock-2-1-2' },
     ]);
   });
 
@@ -370,7 +370,7 @@ describe('minimizeResult', () => {
       {
         message: 'Waarde mag niet leeg zijn',
         url: '#validationBlock-2-2-2',
-        shape: `${SHAPES}titel`,
+        rule: `${SHAPES}titel`,
       },
     ]);
   });
@@ -381,7 +381,7 @@ describe('minimizeResult', () => {
     // agendapunt 2 is nested under the zitting and listed in its own class;
     // its titel error appears once, at the class block.
     const titelUrls = [...minimized.valid, ...minimized.errors]
-      .filter((entry) => entry.shape === `${SHAPES}titel`)
+      .filter((entry) => entry.rule === `${SHAPES}titel`)
       .map((entry) => entry.url);
     expect(titelUrls).toEqual([
       '#validationBlock-2-1-2',
@@ -390,7 +390,7 @@ describe('minimizeResult', () => {
     // The mandataris appears twice as a value but is listed once.
     expect(
       minimized.valid.filter(
-        (entry) => entry.shape === `${SHAPES}isBestuurlijkeAliasVan`,
+        (entry) => entry.rule === `${SHAPES}isBestuurlijkeAliasVan`,
       ),
     ).toHaveLength(1);
   });
@@ -398,7 +398,7 @@ describe('minimizeResult', () => {
   test('describes every shape once, including an optional one without a value', () => {
     const minimized = minimizeResult(zittingResult(), 'Notulen');
 
-    expect(minimized.shapes[`${SHAPES}beschrijving`]).toEqual({
+    expect(minimized.rules[`${SHAPES}beschrijving`]).toEqual({
       class: AGENDAPUNT,
       className: 'Agendapunt',
       property: 'beschrijving',
@@ -407,11 +407,9 @@ describe('minimizeResult', () => {
     });
     // Valid without a value: neither a valid occurrence nor an error.
     const entries = [...minimized.valid, ...minimized.errors];
-    expect(entries.some((e) => e.shape === `${SHAPES}beschrijving`)).toBe(
-      false,
-    );
+    expect(entries.some((e) => e.rule === `${SHAPES}beschrijving`)).toBe(false);
     // No maturity level on the property: none on the shape either.
-    expect(minimized.shapes[`${SHAPES}behandelt`]).not.toHaveProperty(
+    expect(minimized.rules[`${SHAPES}behandelt`]).not.toHaveProperty(
       'maturityLevel',
     );
   });
@@ -431,9 +429,9 @@ describe('minimizeResult', () => {
     const minimized = minimizeResult(res, 'Agenda');
 
     const key = `${AGENDAPUNT} http://example.org/titel`;
-    expect(Object.keys(minimized.shapes)).toEqual([key]);
+    expect(Object.keys(minimized.rules)).toEqual([key]);
     expect(minimized.valid).toEqual([
-      { shape: key, url: '#validationBlock-1-1' },
+      { rule: key, url: '#validationBlock-1-1' },
     ]);
   });
 
@@ -468,19 +466,18 @@ describe('minimizeResult', () => {
       {
         message: 'geen zitting',
         url: '#validationBlock-1',
-        shape: `${SHAPES}AgendapuntShape`,
         class: AGENDAPUNT,
       },
       {
         message: 'te kort',
         url: '#validationBlock-1-1',
-        shape: `${SHAPES}titel`,
+        rule: `${SHAPES}titel`,
         maturityLevel: 'Niveau 2',
       },
       {
         message: 'geen hoofdletter',
         url: '#validationBlock-1-1',
-        shape: `${SHAPES}titel`,
+        rule: `${SHAPES}titel`,
       },
     ]);
     // A property with SPARQL results is not a valid occurrence.
@@ -528,11 +525,11 @@ describe('minimizeResult', () => {
 
     expect(minimized.errors).toEqual([]);
     expect(minimized.valid).toEqual([
-      { shape: `${SHAPES}zitting`, url: '#validationBlock-1-1' },
-      { shape: `${SHAPES}locatie`, url: '#validationBlock-1-1-1-2' },
+      { rule: `${SHAPES}zitting`, url: '#validationBlock-1-1' },
+      { rule: `${SHAPES}locatie`, url: '#validationBlock-1-1-1-2' },
     ]);
     // Its failing shape is still described, so it counts as a rule.
-    expect(minimized.shapes).toHaveProperty(`${SHAPES}geplandeStart`);
+    expect(minimized.rules).toHaveProperty(`${SHAPES}geplandeStart`);
   });
 
   test('lists a missing class or unused optional property once, not also as the library copies it onto the class', () => {
@@ -577,7 +574,7 @@ describe('minimizeResult', () => {
       {
         message: 'Optionele eigenschap werd nergens gebruikt.',
         url: '#validationBlock-2',
-        shape: `${SHAPES}beschrijving`,
+        rule: `${SHAPES}beschrijving`,
         class: AGENDAPUNT,
         path: 'http://example.org/beschrijving',
         maturityLevel: 'Niveau 1',
@@ -614,7 +611,7 @@ describe('minimizeResult', () => {
       {
         message: 'Optionele eigenschap werd nergens gebruikt.',
         url: '#validationBlock-2',
-        shape: `${SHAPES}beschrijving`,
+        rule: `${SHAPES}beschrijving`,
         class: AGENDAPUNT,
         path: 'http://example.org/beschrijving',
         maturityLevel: 'Niveau 2',
@@ -659,13 +656,13 @@ describe('minimizeResult', () => {
         message: 'Ongeldige waarde',
         values: ['http://example.org/doc', 'not a date'],
         url: '#validationBlock-1-1',
-        shape: `${SHAPES}inhoud`,
+        rule: `${SHAPES}inhoud`,
       },
       // A count error keeps its fixed message and names no value.
       {
         message: 'Bevat te veel waardes.',
         url: '#validationBlock-1-2',
-        shape: `${SHAPES}titel`,
+        rule: `${SHAPES}titel`,
       },
     ]);
   });
@@ -853,18 +850,18 @@ describe('minimizeResult with SPARQL constraints', () => {
       {
         message: NO_URI_MESSAGE,
         url: '#validationBlock-1',
-        constraint: `${SHAPES}StemmingShape-sparql-1`,
+        rule: `${SHAPES}StemmingShape-sparql-1`,
       },
       {
         message: VOORSTANDER_MESSAGE,
         url: '#validationBlock-1-1',
-        constraint: `${SHAPES}voorstander-sparql-1`,
+        rule: `${SHAPES}voorstander-sparql-1`,
       },
       // No constraint of the shape has this message: named as before.
       {
         message: 'andere',
         url: '#validationBlock-1-1',
-        shape: `${SHAPES}voorstander`,
+        rule: `${SHAPES}voorstander`,
         maturityLevel: 'Niveau 2',
       },
     ]);
@@ -875,12 +872,12 @@ describe('minimizeResult with SPARQL constraints', () => {
 
     expect(minimized.valid).toEqual([
       {
-        constraint: `${SHAPES}StemmingShape-sparql-1`,
+        rule: `${SHAPES}StemmingShape-sparql-1`,
         url: '#validationBlock-1',
       },
-      { shape: `${SHAPES}voorstander`, url: '#validationBlock-1-1' },
+      { rule: `${SHAPES}voorstander`, url: '#validationBlock-1-1' },
       {
-        constraint: `${SHAPES}voorstander-sparql-1`,
+        rule: `${SHAPES}voorstander-sparql-1`,
         url: '#validationBlock-1-1',
       },
     ]);
@@ -901,7 +898,7 @@ describe('minimizeResult with SPARQL constraints', () => {
     );
 
     expect(minimized.valid).toEqual([
-      { shape: `${SHAPES}voorstander`, url: '#validationBlock-1-1' },
+      { rule: `${SHAPES}voorstander`, url: '#validationBlock-1-1' },
     ]);
   });
 
@@ -916,11 +913,11 @@ describe('minimizeResult with SPARQL constraints', () => {
 
     expect(minimized.valid).toEqual([
       {
-        constraint: `${SHAPES}StemmingShape-sparql-1`,
+        rule: `${SHAPES}StemmingShape-sparql-1`,
         url: '#validationBlock-1',
       },
       {
-        constraint: `${SHAPES}voorstander-sparql-1`,
+        rule: `${SHAPES}voorstander-sparql-1`,
         url: '#validationBlock-1-1',
       },
     ]);
@@ -934,13 +931,41 @@ describe('minimizeResult with SPARQL constraints', () => {
     );
 
     expect(minimized.valid).toContainEqual({
-      constraint: `${SHAPES}voorstander-sparql-1`,
+      rule: `${SHAPES}voorstander-sparql-1`,
       url: '#validationBlock-1-1',
     });
     expect(minimized.valid).not.toContainEqual({
-      shape: `${SHAPES}voorstander`,
+      rule: `${SHAPES}voorstander`,
       url: '#validationBlock-1-1',
     });
+  });
+
+  test('refers an unused optional property to its property-shape rule, not to a constraint with the same path', () => {
+    const result = stemmingResult({ minCount: 0, actualCount: 0, value: [] });
+    result.maturityLevelReport = {
+      foundMaturity: 'Niveau 1',
+      maturityLevel1Report: {
+        maturityLevel: 'Niveau 1',
+        missingClasses: [],
+        missingOptionalProperties: [
+          { targetClass: STEMMING, path: VOORSTANDER },
+        ],
+        invalidProperties: [],
+      },
+    };
+
+    const minimized = minimizeResult(result, 'Notulen', CONSTRAINTS);
+
+    expect(minimized.errors).toEqual([
+      {
+        message: 'Optionele eigenschap werd nergens gebruikt.',
+        url: '#validationBlock-1',
+        rule: `${SHAPES}voorstander`,
+        class: STEMMING,
+        path: VOORSTANDER,
+        maturityLevel: 'Niveau 1',
+      },
+    ]);
   });
 
   test('lists the constraints of the listed shapes only', () => {
@@ -948,13 +973,15 @@ describe('minimizeResult with SPARQL constraints', () => {
 
     // No Zitting in the publication: its constraint is no rule, and has no
     // occurrences.
-    expect(Object.keys(minimized.constraints)).toEqual([
+    // Property-shape rules first, then the constraints.
+    expect(Object.keys(minimized.rules)).toEqual([
+      `${SHAPES}voorstander`,
       `${SHAPES}StemmingShape-sparql-1`,
       `${SHAPES}voorstander-sparql-1`,
     ]);
     expect(
       minimized.valid.some(
-        (entry) => entry.constraint === `${SHAPES}ZittingShape-sparql-1`,
+        (entry) => entry.rule === `${SHAPES}ZittingShape-sparql-1`,
       ),
     ).toBe(false);
   });
@@ -965,7 +992,8 @@ describe('minimizeResult with SPARQL constraints', () => {
 
     const report = await validateDocumentType([], 'Notulen');
 
-    expect(Object.keys(report.minimizedResult.constraints)).toEqual([
+    expect(Object.keys(report.minimizedResult.rules)).toEqual([
+      `${SHAPES}voorstander`,
       `${SHAPES}StemmingShape-sparql-1`,
       `${SHAPES}voorstander-sparql-1`,
       `${SHAPES}voorstander-sparql-2`,

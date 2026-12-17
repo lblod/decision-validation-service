@@ -18,7 +18,7 @@ const REPORT_BASE_URI = 'http://data.lblod.info/id/reports/';
 
 /* Serialises the report to JSON for the ext:libDecisionValidationJSON literal.
    Only the minimized result is stored: the valid and failing occurrences with the
-   fragment of their block in frontend-validation-tool, and the shapes they
+   fragment of their block in frontend-validation-tool, and the rules they
    refer to. The full result (res, with every subject and its nested values),
    the examples and the SHACL report are left out: they made the literal grow
    with the publication's content (9.7 MB for one Notulen), and the tool
@@ -90,7 +90,7 @@ export type StoreReportOptions = {
    - options.reusesReport: the report URI to point at, for a reused report
    - options.graph: the graph to write to (REPORTS_GRAPH by default)
    - options.created: dct:created (now by default)
-   Each error in the JSON names its shape, and
+   Each error in the JSON names its rule (or its class), and
    prov:wasGeneratedBy carries the service tag of the build that wrote it.
    returns:
    - the short id (a uuid) and the automated resource URI; the URI is also

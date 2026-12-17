@@ -29,7 +29,7 @@ function report(): ValidationReport {
     minimizedResult: {
       documentType: 'Notulen',
       maturity: 'Niveau 0',
-      shapes: {
+      rules: {
         'http://example.org/shapes/titel': {
           class: 'http://xmlns.com/foaf/0.1/Document',
           className: 'Document',
@@ -38,13 +38,12 @@ function report(): ValidationReport {
           maturityLevel: 'Niveau 1',
         },
       },
-      constraints: {},
       valid: [],
       errors: [
         {
           message: 'x',
           url: '#validationBlock-1-1',
-          shape: 'http://example.org/shapes/titel',
+          rule: 'http://example.org/shapes/titel',
         },
       ],
     },
@@ -123,11 +122,10 @@ describe('reportToJson', () => {
 
     expect(parsed).not.toHaveProperty('res');
     expect(Object.keys(parsed).sort()).toEqual([
-      'constraints',
       'documentType',
       'errors',
       'maturity',
-      'shapes',
+      'rules',
       'valid',
     ]);
     // Nothing of the subjects' content ends up in the literal.
