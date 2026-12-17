@@ -44,24 +44,40 @@ export type MinimizedValid = {
 // when the error has no block in the validation tool. values are the offending
 // values of an invalid property (a nested subject by its URI), when the error
 // is about the values rather than their count.
+// constraint names the SPARQL constraint an error comes from, when it is a
+// listed one: its maturity level can differ from the shape's.
 export type MinimizedError = {
   message: string;
   values?: string[];
   url?: string;
   shape?: string;
+  constraint?: string;
   class?: string;
   path?: string;
   maturityLevel?: string;
 };
 
+// A SPARQL constraint (sh:sparql) of a shape the publication was validated
+// against. It is a maturity rule of its own: its level can differ from the
+// level of the shape that holds it. path is only present for a property shape.
+export type MinimizedConstraint = {
+  shape: string;
+  class: string;
+  className: string;
+  path?: string;
+  maturityLevel?: string;
+  message: string;
+};
+
 // What is stored for a report: every valid and every failing occurrence, each
 // with the fragment of its block in frontend-validation-tool, plus the shapes
-// they refer to. It grows with the number of occurrences, not with the size of
-// the publication's content.
+// and SPARQL constraints they refer to. It grows with the number of
+// occurrences, not with the size of the publication's content.
 export type MinimizedResult = {
   documentType: string;
   maturity: string | null;
   shapes: Record<string, MinimizedShape>;
+  constraints: Record<string, MinimizedConstraint>;
   valid: MinimizedValid[];
   errors: MinimizedError[];
 };
@@ -117,8 +133,91 @@ export async function validateDocumentType(
   const result = shaclReport
     ? { ...withoutShapes, shaclReport: await serializeRdfDataset(shaclReport) }
     : withoutShapes;
-  const minimizedResult = minimizeResult(res, documentType);
+  const minimizedResult = minimizeResult(
+    res,
+    documentType,
+    sparqlConstraints(blueprint),
+  );
   return { res: result, minimizedResult };
+}
+
+const SHACL = 'http://www.w3.org/ns/shacl#';
+const MATURITY_LEVEL_URI =
+  'http://lblod.data.gift/vocabularies/besluit/maturiteitsniveau';
+
+/* The SPARQL constraints (sh:sparql) of a document type's shapes, each with
+   the shape that holds it, the shape's class and path, and the constraint's
+   own maturity level and message.
+   Each is keyed by a URI: the constraint's own URI when it has one, otherwise
+   the shape's URI followed by -sparql-<n>, n its position (1-based) among the
+   shape's constraints ordered by message. Giving the constraints those URIs in
+   the shapes keeps the keys the same. A constraint of a shape without a URI
+   is left out: it has no stable key.
+   param:
+   - blueprint: the document type's shapes, as triples
+   returns:
+   - the constraints by key
+*/
+export function sparqlConstraints(
+  blueprint: Bindings[],
+): Record<string, MinimizedConstraint> {
+  const triples = blueprint.map((binding) => ({
+    s: binding.get('s')!,
+    p: binding.get('p')!.value,
+    o: binding.get('o')!,
+  }));
+  const objectOf = (subject: string, predicate: string) =>
+    triples.find((t) => t.s.value === subject && t.p === predicate)?.o.value;
+  const classOf = (shape: string) =>
+    objectOf(shape, `${SHACL}targetClass`) ??
+    objectOf(
+      triples.find((t) => t.p === `${SHACL}property` && t.o.value === shape)?.s
+        .value ?? '',
+      `${SHACL}targetClass`,
+    );
+
+  const constraintsByShape = new Map<
+    string,
+    { uri?: string; constraint: MinimizedConstraint }[]
+  >();
+  triples
+    .filter((t) => t.p === `${SHACL}sparql` && t.s.termType === 'NamedNode')
+    .forEach(({ s, o }) => {
+      const shape = s.value;
+      const classUri = classOf(shape);
+      const message = objectOf(o.value, `${SHACL}message`);
+      if (!classUri || message === undefined) return;
+      const path = objectOf(shape, `${SHACL}path`);
+      const maturityLevel = objectOf(o.value, MATURITY_LEVEL_URI);
+      const entries = constraintsByShape.get(shape) ?? [];
+      entries.push({
+        ...(o.termType === 'NamedNode' ? { uri: o.value } : {}),
+        constraint: {
+          shape,
+          class: classUri,
+          className: getLocalName(classUri),
+          ...(path ? { path } : {}),
+          ...withMaturityLevel(maturityLevel),
+          message,
+        },
+      });
+      constraintsByShape.set(shape, entries);
+    });
+
+  const constraints: Record<string, MinimizedConstraint> = {};
+  constraintsByShape.forEach((entries, shape) => {
+    entries
+      .sort((a, b) => a.constraint.message.localeCompare(b.constraint.message))
+      .forEach(({ uri, constraint }, index) => {
+        constraints[uri ?? `${shape}-sparql-${index + 1}`] = constraint;
+      });
+  });
+  return constraints;
+}
+
+// The last segment of a URI, after its last # or /.
+function getLocalName(uri: string): string {
+  return uri.slice(Math.max(uri.lastIndexOf('#'), uri.lastIndexOf('/')) + 1);
 }
 
 /* Removes the example HTML from every property of every subject, recursing
@@ -233,6 +332,7 @@ export function buildFetchFailureReport(
       documentType,
       maturity: null,
       shapes: {},
+      constraints: {},
       valid: [],
       errors: [{ message }],
     },
@@ -318,21 +418,29 @@ function isSubject(value: unknown): value is ValidatedSubject {
    only fills them with copies of the maturity-level report's missing classes
    and unused optional properties, which maturityLevelErrors adds with their
    class, path, shape and level.
+   The SPARQL constraints listed are those of a shape the publication was
+   validated against: a listed property shape, or the node shape of a listed
+   subject. A SPARQL error names its constraint when one of those has the
+   error's shape and message.
    param:
    - res: the validation result
    - documentType: the type the publication was validated as
+   - constraints: the document type's SPARQL constraints, by key (see
+     sparqlConstraints)
    returns:
    - the minimized result
 */
 export function minimizeResult(
   res: ValidatedPublication,
   documentType: DocumentType,
+  constraints: Record<string, MinimizedConstraint> = {},
 ): MinimizedResult {
   const context: MinimizeContext = {
     minimizedResult: {
       documentType,
       maturity: res.maturity ?? null,
       shapes: {},
+      constraints: {},
       valid: [],
       errors: [],
     },
@@ -342,6 +450,8 @@ export function minimizeResult(
       ),
     ),
     listedNestedSubjectUris: new Set(),
+    constraints,
+    listedNodeShapes: new Set(),
   };
 
   res.classes.forEach((collection, classIndex) => {
@@ -353,6 +463,14 @@ export function minimizeResult(
   });
 
   const { minimizedResult } = context;
+  Object.entries(constraints).forEach(([key, constraint]) => {
+    if (
+      constraint.shape in minimizedResult.shapes ||
+      context.listedNodeShapes.has(constraint.shape)
+    ) {
+      minimizedResult.constraints[key] = constraint;
+    }
+  });
   minimizedResult.errors.push(
     ...maturityLevelErrors(res, minimizedResult.shapes),
   );
@@ -366,7 +484,28 @@ type MinimizeContext = {
   topLevelSubjectUris: Set<string>;
   // Subjects only reachable as a nested value that are already listed.
   listedNestedSubjectUris: Set<string>;
+  // The document type's SPARQL constraints, by key.
+  constraints: Record<string, MinimizedConstraint>;
+  // The node shapes of the listed subjects.
+  listedNodeShapes: Set<string>;
 };
+
+/* The key of the SPARQL constraint a SPARQL error comes from: the constraint
+   of the error's shape with the error's message.
+*/
+function constraintFor(
+  context: MinimizeContext,
+  shape: string | undefined,
+  message: string,
+): { constraint?: string } {
+  if (!shape) return {};
+  const key = Object.keys(context.constraints).find(
+    (key) =>
+      context.constraints[key].shape === shape &&
+      context.constraints[key].message === message,
+  );
+  return key ? { constraint: key } : {};
+}
 
 /* The fragment of a top-level subject's block: C-O, or C when its class holds
    a single subject.
@@ -397,12 +536,14 @@ function addSubject(
   subjectUrl: string,
   includeErrors: boolean,
 ) {
+  if (subject.usedShape) context.listedNodeShapes.add(subject.usedShape);
   if (includeErrors) {
     subject.sparqlValidationResults?.forEach((result) => {
       context.minimizedResult.errors.push({
         message: result.resultMessage,
         url: subjectUrl,
         ...(subject.usedShape ? { shape: subject.usedShape } : {}),
+        ...constraintFor(context, subject.usedShape, result.resultMessage),
         class: subject.class,
         ...withMaturityLevel(result.maturityLevel),
       });
@@ -479,6 +620,7 @@ function addPropertyOccurrences(
       message: result.resultMessage,
       url: propertyUrl,
       shape,
+      ...constraintFor(context, shape, result.resultMessage),
       ...withMaturityLevel(result.maturityLevel),
     });
   });
@@ -617,14 +759,22 @@ function maturityLevelErrors(
 }
 
 /* How many rules each maturity level has and how many of them passed, worked
-   out from a stored minimized result. Not stored: it is how a consumer computes the
-   percentage per level, kept here as the reference the README describes.
-   - Every shape with a maturity level is one rule of that level. It fails when
-     an error names it, whatever level that error carries; an optional property
-     without a value is not an error, so its shape passes.
-   - An error with a maturity level that names no listed shape (a missing
-     class, an error on a subject's node shape, a mandataris) is a failed rule
-     of its level, counted once per class, shape, path and message.
+   out from a stored minimized result. Not stored: it is how a consumer computes
+   the percentage per level, kept here as the reference the README describes.
+   The rules:
+   - every shape with a maturity level
+   - every SPARQL constraint with a maturity level
+   - every other error with a maturity level of its own, counted once per
+     level, class, shape, path and message
+   A rule passes unless an error is assigned to it. Each error is assigned to
+   one rule, the first that applies:
+   1. the constraint it names, when listed
+   2. the shape it names, when listed and the error has no level of its own or
+      the shape's level (an invalid property, an unused optional property)
+   3. a rule of its own level (a missing class, a mandataris, an error whose
+      level differs from its shape's)
+   An error without any level counts toward no level. An optional property
+   without a value is not an error, so its shape passes.
    param:
    - result: a stored minimized result
    returns:
@@ -633,35 +783,48 @@ function maturityLevelErrors(
 export function maturityLevelScores(
   result: MinimizedResult,
 ): Record<string, { rules: number; passed: number }> {
-  const failedShapes = new Set(
-    result.errors
-      .map((error) => error.shape)
-      .filter((shape): shape is string => !!shape && shape in result.shapes),
-  );
-  const scores: Record<string, { rules: number; passed: number }> = {};
-  const score = (level: string) => (scores[level] ??= { rules: 0, passed: 0 });
-
-  Object.entries(result.shapes).forEach(([key, shape]) => {
-    if (!shape.maturityLevel) return;
-    const levelScore = score(shape.maturityLevel);
-    levelScore.rules++;
-    if (!failedShapes.has(key)) levelScore.passed++;
-  });
-
+  const constraints = result.constraints ?? {};
+  const failedShapes = new Set<string>();
+  const failedConstraints = new Set<string>();
   const otherRules = new Set<string>();
   result.errors.forEach((error) => {
+    if (error.constraint && error.constraint in constraints) {
+      failedConstraints.add(error.constraint);
+      return;
+    }
+    const shape = error.shape ? result.shapes[error.shape] : undefined;
+    if (
+      shape &&
+      (!error.maturityLevel || error.maturityLevel === shape.maturityLevel)
+    ) {
+      failedShapes.add(error.shape!);
+      return;
+    }
     if (!error.maturityLevel) return;
-    if (error.shape && error.shape in result.shapes) return;
-    const rule = [
-      error.maturityLevel,
-      error.class,
-      error.shape,
-      error.path,
-      error.message,
-    ].join('\u0000');
-    if (otherRules.has(rule)) return;
-    otherRules.add(rule);
-    score(error.maturityLevel).rules++;
+    otherRules.add(
+      [
+        error.maturityLevel,
+        error.class,
+        error.shape,
+        error.path,
+        error.message,
+      ].join('\u0000'),
+    );
   });
+
+  const scores: Record<string, { rules: number; passed: number }> = {};
+  const addRule = (level: string | undefined, failed: boolean) => {
+    if (!level) return;
+    const levelScore = (scores[level] ??= { rules: 0, passed: 0 });
+    levelScore.rules++;
+    if (!failed) levelScore.passed++;
+  };
+  Object.entries(result.shapes).forEach(([key, shape]) =>
+    addRule(shape.maturityLevel, failedShapes.has(key)),
+  );
+  Object.entries(constraints).forEach(([key, constraint]) =>
+    addRule(constraint.maturityLevel, failedConstraints.has(key)),
+  );
+  otherRules.forEach((rule) => addRule(rule.split('\u0000')[0], true));
   return scores;
 }

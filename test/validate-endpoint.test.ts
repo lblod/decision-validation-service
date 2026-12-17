@@ -40,6 +40,7 @@ const MINIMIZED = {
   documentType: 'Agenda',
   maturity: 'Niveau 0',
   shapes: {},
+  constraints: {},
   valid: [],
   errors: [],
 };

@@ -41,6 +41,7 @@ const OK_REPORT: ValidationReport = {
     documentType: 'Agenda',
     maturity: 'Niveau 0',
     shapes: {},
+    constraints: {},
     valid: [],
     errors: [],
   },
@@ -198,6 +199,7 @@ describe('validateBatch', () => {
       documentType: 'Agenda',
       maturity: null,
       shapes: {},
+      constraints: {},
       valid: [],
       errors: [{ message: 'Failed to fetch the publication: ECONNREFUSED' }],
     });

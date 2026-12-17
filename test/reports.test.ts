@@ -38,6 +38,7 @@ function report(): ValidationReport {
           maturityLevel: 'Niveau 1',
         },
       },
+      constraints: {},
       valid: [],
       errors: [
         {
@@ -122,6 +123,7 @@ describe('reportToJson', () => {
 
     expect(parsed).not.toHaveProperty('res');
     expect(Object.keys(parsed).sort()).toEqual([
+      'constraints',
       'documentType',
       'errors',
       'maturity',

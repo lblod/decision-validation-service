@@ -37,8 +37,14 @@ vi.mock('@lblod/lib-decision-validation', () => ({
   validatePublication: (...args: unknown[]) => validatePublication(...args),
 }));
 
-const { validateDocumentType, minimizeResult, maturityLevelScores } =
-  await import('../lib/validation');
+const {
+  validateDocumentType,
+  minimizeResult,
+  maturityLevelScores,
+  sparqlConstraints,
+} = await import('../lib/validation');
+const { getBlueprintOfDocumentType } =
+  await import('@lblod/lib-decision-validation');
 
 const DOCUMENT = 'http://xmlns.com/foaf/0.1/Document';
 
@@ -674,6 +680,224 @@ describe('minimizeResult', () => {
   });
 });
 
+const STEMMING = `${BESLUIT}Stemming`;
+const VOORSTANDER = `${BESLUIT}heeftVoorstander`;
+const NO_URI_MESSAGE =
+  'Er zijn mandatarissen gedetecteerd die geen URI hebben.';
+const VOORSTANDER_MESSAGE =
+  'Aantal mandatarissen die voorstander zijn komt niet overeen.';
+const CONSTRAINTS = {
+  [`${SHAPES}StemmingShape-sparql-1`]: {
+    shape: `${SHAPES}StemmingShape`,
+    class: STEMMING,
+    className: 'Stemming',
+    maturityLevel: 'Niveau 2',
+    message: NO_URI_MESSAGE,
+  },
+  [`${SHAPES}voorstander-sparql-1`]: {
+    shape: `${SHAPES}voorstander`,
+    class: STEMMING,
+    className: 'Stemming',
+    path: VOORSTANDER,
+    maturityLevel: 'Niveau 2',
+    message: VOORSTANDER_MESSAGE,
+  },
+  // A class without subjects in the publication.
+  [`${SHAPES}ZittingShape-sparql-1`]: {
+    shape: `${SHAPES}ZittingShape`,
+    class: ZITTING,
+    className: 'Zitting',
+    maturityLevel: 'Niveau 2',
+    message: NO_URI_MESSAGE,
+  },
+};
+
+// A Stemming, its node shape holding a Niveau 2 constraint, with a Niveau 1
+// heeftVoorstander property whose shape holds another one.
+function stemmingResult(
+  voorstander: Record<string, unknown> = {},
+  stemmingResults: unknown[] = [],
+) {
+  return {
+    classes: [
+      collection(STEMMING, [
+        subject(
+          'http://example.org/stemming/1',
+          STEMMING,
+          [shaped('voorstander', { path: VOORSTANDER, ...voorstander })],
+          {
+            usedShape: `${SHAPES}StemmingShape`,
+            sparqlValidationResults: stemmingResults,
+          },
+        ),
+      ]),
+    ],
+    maturity: 'Niveau 1',
+  } as any;
+}
+
+// A blueprint triple, as the library's Comunica bindings give it.
+const named = (value: string) => ({ termType: 'NamedNode', value });
+const blank = (value: string) => ({ termType: 'BlankNode', value });
+const literal = (value: string) => ({ termType: 'Literal', value });
+function triple(
+  s: { termType: string; value: string },
+  p: string,
+  o: { termType: string; value: string },
+) {
+  const terms: Record<string, unknown> = { s, p: named(p), o };
+  return { get: (term: string) => terms[term] } as any;
+}
+const SH = 'http://www.w3.org/ns/shacl#';
+const LEVEL = 'http://lblod.data.gift/vocabularies/besluit/maturiteitsniveau';
+const BLUEPRINT = [
+  // A node shape with one constraint.
+  triple(named(`${SHAPES}StemmingShape`), `${SH}targetClass`, named(STEMMING)),
+  triple(named(`${SHAPES}StemmingShape`), `${SH}sparql`, blank('c1')),
+  triple(blank('c1'), `${SH}message`, literal(NO_URI_MESSAGE)),
+  triple(blank('c1'), LEVEL, literal('Niveau 2')),
+  // A property shape of it with two constraints, one without a level.
+  triple(
+    named(`${SHAPES}StemmingShape`),
+    `${SH}property`,
+    named(`${SHAPES}voorstander`),
+  ),
+  triple(named(`${SHAPES}voorstander`), `${SH}path`, named(VOORSTANDER)),
+  triple(named(`${SHAPES}voorstander`), `${SH}sparql`, blank('c2')),
+  triple(blank('c2'), `${SH}message`, literal(VOORSTANDER_MESSAGE)),
+  triple(blank('c2'), LEVEL, literal('Niveau 2')),
+  triple(named(`${SHAPES}voorstander`), `${SH}sparql`, blank('c3')),
+  triple(blank('c3'), `${SH}message`, literal('Aantal stemmen is negatief.')),
+  // A constraint with a URI of its own.
+  triple(named(`${SHAPES}ZittingShape`), `${SH}targetClass`, named(ZITTING)),
+  triple(
+    named(`${SHAPES}ZittingShape`),
+    `${SH}sparql`,
+    named(`${SHAPES}zitting-uri-check`),
+  ),
+  triple(
+    named(`${SHAPES}zitting-uri-check`),
+    `${SH}message`,
+    literal(NO_URI_MESSAGE),
+  ),
+  triple(named(`${SHAPES}zitting-uri-check`), LEVEL, literal('Niveau 3')),
+  // A property shape without a URI.
+  triple(named(`${SHAPES}StemmingShape`), `${SH}property`, blank('p')),
+  triple(blank('p'), `${SH}path`, named(`${BESLUIT}heeftTegenstander`)),
+  triple(blank('p'), `${SH}sparql`, blank('c4')),
+  triple(blank('c4'), `${SH}message`, literal('Geen URI.')),
+];
+
+describe('sparqlConstraints', () => {
+  test('lists every constraint of a shape with a URI, keyed by a URI', () => {
+    const constraints = sparqlConstraints(BLUEPRINT);
+
+    expect(constraints).toEqual({
+      [`${SHAPES}StemmingShape-sparql-1`]: {
+        shape: `${SHAPES}StemmingShape`,
+        class: STEMMING,
+        className: 'Stemming',
+        maturityLevel: 'Niveau 2',
+        message: NO_URI_MESSAGE,
+      },
+      // Numbered in the order of their messages; the class is the one of the
+      // node shape holding the property shape.
+      [`${SHAPES}voorstander-sparql-1`]: {
+        shape: `${SHAPES}voorstander`,
+        class: STEMMING,
+        className: 'Stemming',
+        path: VOORSTANDER,
+        maturityLevel: 'Niveau 2',
+        message: VOORSTANDER_MESSAGE,
+      },
+      [`${SHAPES}voorstander-sparql-2`]: {
+        shape: `${SHAPES}voorstander`,
+        class: STEMMING,
+        className: 'Stemming',
+        path: VOORSTANDER,
+        message: 'Aantal stemmen is negatief.',
+      },
+      // A constraint with a URI is keyed by it.
+      [`${SHAPES}zitting-uri-check`]: {
+        shape: `${SHAPES}ZittingShape`,
+        class: ZITTING,
+        className: 'Zitting',
+        maturityLevel: 'Niveau 3',
+        message: NO_URI_MESSAGE,
+      },
+    });
+    Object.keys(constraints).forEach((key) => {
+      expect(() => new URL(key)).not.toThrow();
+    });
+  });
+});
+
+describe('minimizeResult with SPARQL constraints', () => {
+  test('names the constraint an error comes from by its shape and message', () => {
+    const minimized = minimizeResult(
+      stemmingResult(
+        {
+          sparqlValidationResults: [
+            { resultMessage: VOORSTANDER_MESSAGE, maturityLevel: 'Niveau 2' },
+            { resultMessage: 'andere', maturityLevel: 'Niveau 2' },
+          ],
+        },
+        [{ resultMessage: NO_URI_MESSAGE, maturityLevel: 'Niveau 2' }],
+      ),
+      'Notulen',
+      CONSTRAINTS,
+    );
+
+    expect(minimized.errors).toEqual([
+      {
+        message: NO_URI_MESSAGE,
+        url: '#validationBlock-1',
+        shape: `${SHAPES}StemmingShape`,
+        constraint: `${SHAPES}StemmingShape-sparql-1`,
+        class: STEMMING,
+        maturityLevel: 'Niveau 2',
+      },
+      {
+        message: VOORSTANDER_MESSAGE,
+        url: '#validationBlock-1-1',
+        shape: `${SHAPES}voorstander`,
+        constraint: `${SHAPES}voorstander-sparql-1`,
+        maturityLevel: 'Niveau 2',
+      },
+      // No constraint of the shape has this message.
+      {
+        message: 'andere',
+        url: '#validationBlock-1-1',
+        shape: `${SHAPES}voorstander`,
+        maturityLevel: 'Niveau 2',
+      },
+    ]);
+  });
+
+  test('lists the constraints of the listed shapes only', () => {
+    const minimized = minimizeResult(stemmingResult(), 'Notulen', CONSTRAINTS);
+
+    // No Zitting in the publication: its constraint is no rule.
+    expect(Object.keys(minimized.constraints)).toEqual([
+      `${SHAPES}StemmingShape-sparql-1`,
+      `${SHAPES}voorstander-sparql-1`,
+    ]);
+  });
+
+  test('takes the constraints from the blueprint in validateDocumentType', async () => {
+    vi.mocked(getBlueprintOfDocumentType).mockResolvedValueOnce(BLUEPRINT);
+    validatePublication.mockResolvedValue(stemmingResult());
+
+    const report = await validateDocumentType([], 'Notulen');
+
+    expect(Object.keys(report.minimizedResult.constraints)).toEqual([
+      `${SHAPES}StemmingShape-sparql-1`,
+      `${SHAPES}voorstander-sparql-1`,
+      `${SHAPES}voorstander-sparql-2`,
+    ]);
+  });
+});
+
 describe('maturityLevelScores', () => {
   test('counts each shape with a level once, failing it on any error', () => {
     const minimized = minimizeResult(zittingResult(), 'Notulen');
@@ -690,15 +914,22 @@ describe('maturityLevelScores', () => {
     const result = zittingResult({
       maturityLevelReport: {
         foundMaturity: 'Niveau 1',
-        maturityLevel2Report: {
-          maturityLevel: 'Niveau 2',
-          missingClasses: [`${BESLUIT}Stemming`],
+        // The library reports an unused optional property at its shape's level.
+        maturityLevel1Report: {
+          maturityLevel: 'Niveau 1',
+          missingClasses: [],
           missingOptionalProperties: [
             {
               targetClass: AGENDAPUNT,
               path: 'http://example.org/beschrijving',
             },
           ],
+          invalidProperties: [],
+        },
+        maturityLevel2Report: {
+          maturityLevel: 'Niveau 2',
+          missingClasses: [`${BESLUIT}Stemming`],
+          missingOptionalProperties: [],
           invalidProperties: [],
         },
       },
@@ -711,6 +942,82 @@ describe('maturityLevelScores', () => {
       'Niveau 1': { rules: 3, passed: 1 },
       // isBestuurlijkeAliasVan passes; the missing class is one failed rule.
       'Niveau 2': { rules: 2, passed: 1 },
+    });
+  });
+
+  test('fails a constraint, not the shape that holds it, at the constraint level', () => {
+    const minimized = minimizeResult(
+      stemmingResult({
+        sparqlValidationResults: [
+          { resultMessage: VOORSTANDER_MESSAGE, maturityLevel: 'Niveau 2' },
+        ],
+      }),
+      'Notulen',
+      CONSTRAINTS,
+    );
+
+    expect(maturityLevelScores(minimized)).toEqual({
+      // The Niveau 1 voorstander shape passes: its only error is its
+      // Niveau 2 constraint's.
+      'Niveau 1': { rules: 1, passed: 1 },
+      // The Stemming constraint passes, the voorstander constraint fails.
+      'Niveau 2': { rules: 2, passed: 1 },
+    });
+  });
+
+  test('counts a passing constraint as a passed rule', () => {
+    const minimized = minimizeResult(stemmingResult(), 'Notulen', CONSTRAINTS);
+
+    expect(maturityLevelScores(minimized)).toEqual({
+      'Niveau 1': { rules: 1, passed: 1 },
+      'Niveau 2': { rules: 2, passed: 2 },
+    });
+  });
+
+  test('fails the shape on a property error without a level of its own', () => {
+    const minimized = minimizeResult(
+      stemmingResult({ valid: false, actualCount: 0, value: [] }),
+      'Notulen',
+      CONSTRAINTS,
+    );
+
+    expect(maturityLevelScores(minimized)).toEqual({
+      'Niveau 1': { rules: 1, passed: 0 },
+      'Niveau 2': { rules: 2, passed: 2 },
+    });
+  });
+
+  test('counts an error at its own level when its shape has another level or none', () => {
+    const withOtherLevel = minimizeResult(
+      stemmingResult({
+        sparqlValidationResults: [
+          { resultMessage: 'andere', maturityLevel: 'Niveau 3' },
+        ],
+      }),
+      'Notulen',
+      CONSTRAINTS,
+    );
+    const withoutShapeLevel = minimizeResult(
+      stemmingResult({
+        maturityLevel: undefined,
+        sparqlValidationResults: [
+          { resultMessage: 'andere', maturityLevel: 'Niveau 3' },
+          // Without any level, an error counts toward no level.
+          { resultMessage: 'zonder niveau' },
+        ],
+      }),
+      'Notulen',
+      CONSTRAINTS,
+    );
+
+    expect(maturityLevelScores(withOtherLevel)).toEqual({
+      'Niveau 1': { rules: 1, passed: 1 },
+      'Niveau 2': { rules: 2, passed: 2 },
+      'Niveau 3': { rules: 1, passed: 0 },
+    });
+    expect(maturityLevelScores(withoutShapeLevel)).toEqual({
+      'Niveau 2': { rules: 2, passed: 2 },
+      'Niveau 3': { rules: 1, passed: 0 },
     });
   });
 });
