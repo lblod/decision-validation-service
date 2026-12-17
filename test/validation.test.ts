@@ -833,7 +833,7 @@ describe('sparqlConstraints', () => {
 });
 
 describe('minimizeResult with SPARQL constraints', () => {
-  test('names the constraint an error comes from by its shape and message', () => {
+  test('names only the constraint an error comes from, found by its shape and message', () => {
     const minimized = minimizeResult(
       stemmingResult(
         {
@@ -849,22 +849,18 @@ describe('minimizeResult with SPARQL constraints', () => {
     );
 
     expect(minimized.errors).toEqual([
+      // The constraint holds the shape, class and level.
       {
         message: NO_URI_MESSAGE,
         url: '#validationBlock-1',
-        shape: `${SHAPES}StemmingShape`,
         constraint: `${SHAPES}StemmingShape-sparql-1`,
-        class: STEMMING,
-        maturityLevel: 'Niveau 2',
       },
       {
         message: VOORSTANDER_MESSAGE,
         url: '#validationBlock-1-1',
-        shape: `${SHAPES}voorstander`,
         constraint: `${SHAPES}voorstander-sparql-1`,
-        maturityLevel: 'Niveau 2',
       },
-      // No constraint of the shape has this message.
+      // No constraint of the shape has this message: named as before.
       {
         message: 'andere',
         url: '#validationBlock-1-1',
@@ -874,14 +870,93 @@ describe('minimizeResult with SPARQL constraints', () => {
     ]);
   });
 
+  test('lists a passing constraint as valid at the block of its subject or property', () => {
+    const minimized = minimizeResult(stemmingResult(), 'Notulen', CONSTRAINTS);
+
+    expect(minimized.valid).toEqual([
+      {
+        constraint: `${SHAPES}StemmingShape-sparql-1`,
+        url: '#validationBlock-1',
+      },
+      { shape: `${SHAPES}voorstander`, url: '#validationBlock-1-1' },
+      {
+        constraint: `${SHAPES}voorstander-sparql-1`,
+        url: '#validationBlock-1-1',
+      },
+    ]);
+  });
+
+  test('keeps the shape valid when only its constraint fails', () => {
+    const minimized = minimizeResult(
+      stemmingResult(
+        {
+          sparqlValidationResults: [
+            { resultMessage: VOORSTANDER_MESSAGE, maturityLevel: 'Niveau 2' },
+          ],
+        },
+        [{ resultMessage: NO_URI_MESSAGE, maturityLevel: 'Niveau 2' }],
+      ),
+      'Notulen',
+      CONSTRAINTS,
+    );
+
+    expect(minimized.valid).toEqual([
+      { shape: `${SHAPES}voorstander`, url: '#validationBlock-1-1' },
+    ]);
+  });
+
+  test('keeps the shape out of valid on a SPARQL result without a constraint', () => {
+    const minimized = minimizeResult(
+      stemmingResult({
+        sparqlValidationResults: [{ resultMessage: 'andere' }],
+      }),
+      'Notulen',
+      CONSTRAINTS,
+    );
+
+    expect(minimized.valid).toEqual([
+      {
+        constraint: `${SHAPES}StemmingShape-sparql-1`,
+        url: '#validationBlock-1',
+      },
+      {
+        constraint: `${SHAPES}voorstander-sparql-1`,
+        url: '#validationBlock-1-1',
+      },
+    ]);
+  });
+
+  test('lists a passing constraint of a property without values as valid', () => {
+    const minimized = minimizeResult(
+      stemmingResult({ minCount: 0, actualCount: 0, value: [] }),
+      'Notulen',
+      CONSTRAINTS,
+    );
+
+    expect(minimized.valid).toContainEqual({
+      constraint: `${SHAPES}voorstander-sparql-1`,
+      url: '#validationBlock-1-1',
+    });
+    expect(minimized.valid).not.toContainEqual({
+      shape: `${SHAPES}voorstander`,
+      url: '#validationBlock-1-1',
+    });
+  });
+
   test('lists the constraints of the listed shapes only', () => {
     const minimized = minimizeResult(stemmingResult(), 'Notulen', CONSTRAINTS);
 
-    // No Zitting in the publication: its constraint is no rule.
+    // No Zitting in the publication: its constraint is no rule, and has no
+    // occurrences.
     expect(Object.keys(minimized.constraints)).toEqual([
       `${SHAPES}StemmingShape-sparql-1`,
       `${SHAPES}voorstander-sparql-1`,
     ]);
+    expect(
+      minimized.valid.some(
+        (entry) => entry.constraint === `${SHAPES}ZittingShape-sparql-1`,
+      ),
+    ).toBe(false);
   });
 
   test('takes the constraints from the blueprint in validateDocumentType', async () => {

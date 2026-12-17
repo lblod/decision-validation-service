@@ -421,11 +421,12 @@ the Notulen that was 9.7 MB as `res`).
     }
   },
   "valid": [
-    { "shape": "…#besluitenlijst-agendapunt-titel-validation", "url": "#validationBlock-3-1-6" }
+    { "shape": "…#besluitenlijst-agendapunt-titel-validation", "url": "#validationBlock-3-1-6" },
+    { "constraint": "…#notulen-stemming-heeft-voorstander-validation-sparql-1", "url": "#validationBlock-6-1-5" }
   ],
   "errors": [
     { "message": "Waarde mag niet leeg zijn", "url": "#validationBlock-3-4-6", "shape": "…#besluitenlijst-agendapunt-titel-validation" },
-    { "message": "Aantal mandatarissen die voorstander …", "url": "#validationBlock-6-5-5", "shape": "…#notulen-stemming-heeft-voorstander-validation", "constraint": "…#notulen-stemming-heeft-voorstander-validation-sparql-1", "maturityLevel": "Niveau 2" },
+    { "message": "Aantal mandatarissen die voorstander …", "url": "#validationBlock-6-5-5", "constraint": "…#notulen-stemming-heeft-voorstander-validation-sparql-1" },
     { "message": "Klasse niet gevonden", "url": "#validationBlock-7", "class": "http://data.vlaanderen.be/ns/besluit#Besluit", "maturityLevel": "Niveau 2" }
   ]
 }
@@ -448,7 +449,12 @@ the Notulen that was 9.7 MB as `res`).
   a URI is not listed. The constraints are read from the document type's
   shapes, because the library's results only name the shape.
 - `valid`: one entry per property of a subject that is valid, has a value and
-  has no SPARQL results.
+  has no SPARQL results other than its shape's constraints' (`{ shape, url }`),
+  and one per block where a listed constraint was checked and gave no result
+  (`{ constraint, url }`): every listed subject of its node shape, and every
+  property occurrence of its property shape, with or without values. A
+  failing constraint does not keep its property shape out of `valid`: they
+  are separate rules.
 - `errors`: the errors frontend-validation-tool lists, one entry per entry in
   its list, so `errors.length` is the tool's "Aantal fouten". That is one entry
   per invalid property: an invalid cardinality (too many values, or an empty
@@ -463,8 +469,9 @@ the Notulen that was 9.7 MB as `res`).
   class as a SPARQL result, which is left out.
   An error about a property always names its `shape` (a blank-node shape by
   its class and path key, as in `shapes`); an error about a subject names its
-  `class`, and its node shape when that has a URI. A SPARQL result also names
-  its `constraint` when a listed constraint has its shape and message. An
+  `class`, and its node shape when that has a URI. A SPARQL result with the
+  shape and message of a listed constraint is `{ message, url, constraint }`:
+  its shape, class, path and level are in `constraints`. An
   error carries `maturityLevel` when it has its own level; otherwise its
   shape's level applies. As in the tool's list, errors in a Document class that holds a
   conform document are left out, and so are the errors of a subject that only
@@ -543,7 +550,7 @@ npm run test:types   # typecheck the tests (the build tsconfig excludes them)
 ```
 
 - `test/resource.test.ts`: type inference against a dataset (type first, relation fallback, neither, missing `prov:wasDerivedFrom`).
-- `test/validation.test.ts`: the stored minimized result: the fragment of every valid and failing occurrence (a class with a single subject, a class with several, a nested-only subject at its value position), a top-level subject listed once even when nested elsewhere, an optional property without a value listed only as a shape, a blank-node shape keyed by class and path, a missing property and an empty value with the tool's message, the invalid values of a property named as text in one error, SPARQL results one per message, the conform-document skip, no errors for a nested-only subject, the maturity-level errors (a missing class or unused optional property once, not again as the library's copy on the class, and not for a class without a block), the SPARQL constraints read from a blueprint (a node shape's and a property shape's, keyed by a valid URI, numbered in the order of their messages, a named constraint by its own URI, one on a blank-node shape left out), the constraint an error names (by shape and message) and only the constraints of listed shapes, and the rule counts per maturity level (a failing constraint failing its own level and not its shape's, a passing constraint counted as passed, a property error failing its shape, an error with its own level counted at that level, an error without a level counted nowhere). Also what `validateDocumentType` asks the library for and returns (`res` and the minimized result only, with the constraints of the document type).
+- `test/validation.test.ts`: the stored minimized result: the fragment of every valid and failing occurrence (a class with a single subject, a class with several, a nested-only subject at its value position), a top-level subject listed once even when nested elsewhere, an optional property without a value listed only as a shape, a blank-node shape keyed by class and path, a missing property and an empty value with the tool's message, the invalid values of a property named as text in one error, SPARQL results one per message, the conform-document skip, no errors for a nested-only subject, the maturity-level errors (a missing class or unused optional property once, not again as the library's copy on the class, and not for a class without a block), the SPARQL constraints read from a blueprint (a node shape's and a property shape's, keyed by a valid URI, numbered in the order of their messages, a named constraint by its own URI, one on a blank-node shape left out), a constraint error naming only its constraint (found by shape and message), a passing constraint valid at its subject or property block (also without values), a property shape still valid when only its constraint fails but not on a result without a constraint, only the constraints of listed shapes, and the rule counts per maturity level (a failing constraint failing its own level and not its shape's, a passing constraint counted as passed, a property error failing its shape, an error with its own level counted at that level, an error without a level counted nowhere). Also what `validateDocumentType` asks the library for and returns (`res` and the minimized result only, with the constraints of the document type).
 - `test/blueprints.test.ts`: the real library resolves each document type to a shape; the Notulen shapes hold six Niveau 2 SPARQL constraints (on Zitting, BehandelingVanAgendapunt and Stemming, and on Stemming's heeftOnthouder, heeftTegenstander and heeftVoorstander), each keyed by a URI; Agenda and Besluitenlijst hold none.
 - `test/reports.test.ts`: the `ext:libDecisionValidationJSON` serialisation (only the minimized result, never `res` or the SHACL report), the graph/prefixes of the stored report, the source it records, that no `sh:sourceShape` is written, and the pointer written for a reused report.
 - `test/batch-query.test.ts`: which resources the cron picks up (known type/relation, no report from this service in the reports graph, limit, reports from another service ignored, a report of the same source offered for reuse including a fetch-failure one, a pointer report not offered) and in which order (newest `dct:created`/`geplandeStart` first, undated last, the newest kept under the limit, the delta listing left in its own order).

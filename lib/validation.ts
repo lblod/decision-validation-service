@@ -32,9 +32,12 @@ export type MinimizedShape = {
   maturityLevel?: string;
 };
 
-// One valid occurrence: a property of a subject that has a value and passed.
+// One valid occurrence, naming either a shape or a SPARQL constraint: a
+// property of a subject that has a value and passed its shape, or a block
+// (a subject, a property) where a SPARQL constraint was checked and passed.
 export type MinimizedValid = {
-  shape: string;
+  shape?: string;
+  constraint?: string;
   url: string;
 };
 
@@ -44,8 +47,8 @@ export type MinimizedValid = {
 // when the error has no block in the validation tool. values are the offending
 // values of an invalid property (a nested subject by its URI), when the error
 // is about the values rather than their count.
-// constraint names the SPARQL constraint an error comes from, when it is a
-// listed one: its maturity level can differ from the shape's.
+// An error from a listed SPARQL constraint names only that constraint, which
+// holds its shape, class, path and maturity level.
 export type MinimizedError = {
   message: string;
   values?: string[];
@@ -420,8 +423,10 @@ function isSubject(value: unknown): value is ValidatedSubject {
    class, path, shape and level.
    The SPARQL constraints listed are those of a shape the publication was
    validated against: a listed property shape, or the node shape of a listed
-   subject. A SPARQL error names its constraint when one of those has the
-   error's shape and message.
+   subject. Each is listed as valid at every block (a subject of its node
+   shape, a property of its property shape) where no SPARQL result has its
+   message; a SPARQL result with its shape and message is an error naming
+   only the constraint.
    param:
    - res: the validation result
    - documentType: the type the publication was validated as
@@ -450,9 +455,14 @@ export function minimizeResult(
       ),
     ),
     listedNestedSubjectUris: new Set(),
-    constraints,
+    constraintsByShape: new Map(),
     listedNodeShapes: new Set(),
   };
+  Object.entries(constraints).forEach(([key, constraint]) => {
+    const entries = context.constraintsByShape.get(constraint.shape) ?? [];
+    entries.push([key, constraint]);
+    context.constraintsByShape.set(constraint.shape, entries);
+  });
 
   res.classes.forEach((collection, classIndex) => {
     const includeErrors = !hasCompliantDocument(collection);
@@ -484,27 +494,60 @@ type MinimizeContext = {
   topLevelSubjectUris: Set<string>;
   // Subjects only reachable as a nested value that are already listed.
   listedNestedSubjectUris: Set<string>;
-  // The document type's SPARQL constraints, by key.
-  constraints: Record<string, MinimizedConstraint>;
+  // The document type's SPARQL constraints, as [key, constraint] by shape.
+  constraintsByShape: Map<string, [string, MinimizedConstraint][]>;
   // The node shapes of the listed subjects.
   listedNodeShapes: Set<string>;
 };
 
-/* The key of the SPARQL constraint a SPARQL error comes from: the constraint
-   of the error's shape with the error's message.
+/* Lists the SPARQL constraints of a shape at a block, and the SPARQL results
+   found there: a constraint of the shape is valid at the block when no result
+   has its message; a result with a constraint's message is an error naming
+   that constraint, any other result an error naming errorFields and its own
+   maturity level.
+   param:
+   - context: what is built up so far
+   - shape: the shape checked at the block, if it has a key
+   - results: the SPARQL results at the block
+   - url: the fragment of the block
+   - includeErrors: false to list only valid occurrences
+   - errorFields: what an error without a constraint names
+   returns:
+   - whether a result has no constraint
 */
-function constraintFor(
+function addSparqlOccurrences(
   context: MinimizeContext,
   shape: string | undefined,
-  message: string,
-): { constraint?: string } {
-  if (!shape) return {};
-  const key = Object.keys(context.constraints).find(
-    (key) =>
-      context.constraints[key].shape === shape &&
-      context.constraints[key].message === message,
-  );
-  return key ? { constraint: key } : {};
+  results: { resultMessage: string; maturityLevel?: string }[],
+  url: string,
+  includeErrors: boolean,
+  errorFields: Partial<MinimizedError>,
+): boolean {
+  const { minimizedResult } = context;
+  const constraints = (shape && context.constraintsByShape.get(shape)) || [];
+  const keyFor = (message: string) =>
+    constraints.find(([, constraint]) => constraint.message === message)?.[0];
+  constraints.forEach(([key, constraint]) => {
+    if (!results.some((result) => result.resultMessage === constraint.message))
+      minimizedResult.valid.push({ constraint: key, url });
+  });
+  if (includeErrors) {
+    results.forEach((result) => {
+      const message = result.resultMessage;
+      const constraint = keyFor(message);
+      if (constraint) {
+        minimizedResult.errors.push({ message, url, constraint });
+        return;
+      }
+      minimizedResult.errors.push({
+        message,
+        url,
+        ...errorFields,
+        ...withMaturityLevel(result.maturityLevel),
+      });
+    });
+  }
+  return results.some((result) => !keyFor(result.resultMessage));
 }
 
 /* The fragment of a top-level subject's block: C-O, or C when its class holds
@@ -537,18 +580,17 @@ function addSubject(
   includeErrors: boolean,
 ) {
   if (subject.usedShape) context.listedNodeShapes.add(subject.usedShape);
-  if (includeErrors) {
-    subject.sparqlValidationResults?.forEach((result) => {
-      context.minimizedResult.errors.push({
-        message: result.resultMessage,
-        url: subjectUrl,
-        ...(subject.usedShape ? { shape: subject.usedShape } : {}),
-        ...constraintFor(context, subject.usedShape, result.resultMessage),
-        class: subject.class,
-        ...withMaturityLevel(result.maturityLevel),
-      });
-    });
-  }
+  addSparqlOccurrences(
+    context,
+    subject.usedShape,
+    subject.sparqlValidationResults ?? [],
+    subjectUrl,
+    includeErrors,
+    {
+      ...(subject.usedShape ? { shape: subject.usedShape } : {}),
+      class: subject.class,
+    },
+  );
   subject.properties.forEach((property, propertyIndex) => {
     const propertyUrl = `${subjectUrl}-${propertyIndex + 1}`;
     if (isValidatedProperty(property)) {
@@ -584,9 +626,11 @@ function registerShape(
   return shape;
 }
 
-/* Lists a property of a subject: valid when it passed, has a value and no
-   SPARQL result; otherwise an error per invalid value or count, and per SPARQL
-   result. An optional property without a value is neither.
+/* Lists a property of a subject: its shape is valid when it passed, has a
+   value and no SPARQL result outside its shape's constraints; an invalid value
+   or count is an error. Then its shape's SPARQL constraints and results (see
+   addSparqlOccurrences). An optional property without a value is neither
+   valid nor an error for its shape.
    param:
    - context: what is built up so far
    - subject: the subject the property belongs to
@@ -603,27 +647,26 @@ function addPropertyOccurrences(
 ) {
   const { minimizedResult } = context;
   const shape = registerShape(context, subject, property);
-  const sparqlResults = property.sparqlValidationResults ?? [];
-  if (property.valid && property.actualCount > 0 && !sparqlResults.length) {
-    minimizedResult.valid.push({ shape, url: propertyUrl });
-  }
-  if (!includeErrors) return;
-  if (!property.valid) {
+  const validCount = minimizedResult.valid.length;
+  if (includeErrors && !property.valid) {
     minimizedResult.errors.push({
       ...invalidPropertyError(property),
       url: propertyUrl,
       shape,
     });
   }
-  sparqlResults.forEach((result) => {
-    minimizedResult.errors.push({
-      message: result.resultMessage,
-      url: propertyUrl,
-      shape,
-      ...constraintFor(context, shape, result.resultMessage),
-      ...withMaturityLevel(result.maturityLevel),
-    });
-  });
+  const hasOtherResults = addSparqlOccurrences(
+    context,
+    shape,
+    property.sparqlValidationResults ?? [],
+    propertyUrl,
+    includeErrors,
+    { shape },
+  );
+  // The shape's own valid occurrence comes before its constraints'.
+  if (property.valid && property.actualCount > 0 && !hasOtherResults) {
+    minimizedResult.valid.splice(validCount, 0, { shape, url: propertyUrl });
+  }
 }
 
 /* Lists the subjects among a property's values that are not listed elsewhere:
