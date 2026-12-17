@@ -624,7 +624,7 @@ describe('minimizeResult', () => {
     ]);
   });
 
-  test('names the invalid values of a property as text in one error, a nested subject by its URI', () => {
+  test('reports invalid values of a property as one error, without storing the values', () => {
     const document = subject('http://example.org/doc', DOCUMENT, []);
     const res = {
       classes: [
@@ -651,14 +651,14 @@ describe('minimizeResult', () => {
     const minimized = minimizeResult(res, 'Notulen');
 
     expect(minimized.errors).toEqual([
-      // One error per property, as the tool counts it.
+      // One error per property, as the tool counts it; the tool shows the
+      // values at its block.
       {
         message: 'Ongeldige waarde',
-        values: ['http://example.org/doc', 'not a date'],
         url: '#validationBlock-1-1',
         rule: `${SHAPES}inhoud`,
       },
-      // A count error keeps its fixed message and names no value.
+      // A count error keeps its fixed message.
       {
         message: 'Bevat te veel waardes.',
         url: '#validationBlock-1-2',

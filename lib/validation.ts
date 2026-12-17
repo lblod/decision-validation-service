@@ -67,13 +67,10 @@ export type MinimizedValid = {
 // error about a property or from a SPARQL constraint names its rule; an error
 // about a subject, a class or the publication as a whole names the class (and
 // path) instead. url is absent when the error has no block in the validation
-// tool. values are the offending values of an invalid property (a nested
-// subject by its URI), when the error is about the values rather than their
-// count. maturityLevel is the error's own level, when it has one; otherwise
+// tool, which shows the offending values themselves. maturityLevel is the error's own level, when it has one; otherwise
 // its rule's level applies.
 export type MinimizedError = {
   message: string;
-  values?: string[];
   url?: string;
   rule?: string;
   class?: string;
@@ -708,21 +705,21 @@ function withMaturityLevel(maturityLevel?: string): { maturityLevel?: string } {
   return maturityLevel ? { maturityLevel } : {};
 }
 
-/* The error of an invalid property, as text: one error, like the tool's one
-   entry. getPropertyErrorMessages (the frontend's) returns a fixed message for
-   too many values or an empty value, but otherwise the values themselves,
-   which can be nested subjects. With no value found, that value is the
-   library's placeholder ("Waarde niet gevonden"), which is the message.
-   Otherwise they are the offending values: an "invalid value" error naming
-   them (a nested subject by its URI), so a stored message is always text.
+/* The message of an invalid property: one error, like the tool's one entry.
+   getPropertyErrorMessages (the frontend's) returns a fixed message for too
+   many values or an empty value, but otherwise the values themselves, which
+   can be nested subjects. With no value found, that value is the library's
+   placeholder ("Waarde niet gevonden"), which is the message. Otherwise they
+   are the offending values, which are not stored: the message is "Ongeldige
+   waarde", and the tool shows the values at the error's block.
    param:
    - property: the invalid property
    returns:
-   - { message, values? }
+   - { message }
 */
 function invalidPropertyError(
   property: ValidatedProperty,
-): Pick<MinimizedError, 'message' | 'values'> {
+): Pick<MinimizedError, 'message'> {
   const messages = getPropertyErrorMessages(
     property.value,
     property.actualCount,
@@ -731,12 +728,7 @@ function invalidPropertyError(
   if (messages !== property.value || property.actualCount === 0) {
     return { message: messages.map(String).join(' ') };
   }
-  return {
-    message: 'Ongeldige waarde',
-    values: (property.value as unknown[]).map((value) =>
-      isSubject(value) ? value.uri : String(value),
-    ),
-  };
+  return { message: 'Ongeldige waarde' };
 }
 
 /* The errors the maturity-level report adds on top of the per-subject results:
