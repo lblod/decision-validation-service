@@ -38,14 +38,15 @@ export type MinimizedValid = {
   url: string;
 };
 
-// One error occurrence. A property error names its shape; an error about a
-// subject, a class or the publication as a whole names the class (and path)
-// instead. url is absent when the error has no block in the validation tool.
-// value is the offending value of an invalid property (a nested subject's URI
-// for a subject), when the error is about a value rather than a count.
+// One error, counted like an entry in the validation tool's error list. A
+// property error names its shape; an error about a subject, a class or the
+// publication as a whole names the class (and path) instead. url is absent
+// when the error has no block in the validation tool. values are the offending
+// values of an invalid property (a nested subject by its URI), when the error
+// is about the values rather than their count.
 export type MinimizedError = {
   message: string;
-  value?: string;
+  values?: string[];
   url?: string;
   shape?: string;
   class?: string;
@@ -296,8 +297,9 @@ function isSubject(value: unknown): value is ValidatedSubject {
 }
 
 /* Turns a validation result into the minimized result that is stored: one entry per
-   valid and per failing occurrence, each with the fragment of its block in
-   frontend-validation-tool, plus every property shape they refer to.
+   valid occurrence and per error, each with the fragment of its block in
+   frontend-validation-tool, plus every property shape they refer to. The
+   errors are the ones the tool lists, so their number is the tool's count.
    The fragments follow how the tool renders the full result (all indexes
    1-based, in the order of res.classes):
    - a class: C
@@ -308,9 +310,10 @@ function isSubject(value: unknown): value is ValidatedSubject {
      value, literals included
    Every top-level subject is listed once, at its own block. A subject that is
    only reachable as a nested value (a mandataris present at the zitting) is
-   listed once, at its first nested block. Errors in a Document class that
-   holds a conform document are left out, nested subjects included, as the
-   tool does.
+   listed once, at its first nested block, with its valid occurrences and
+   shapes but without errors: the tool's error list only covers top-level
+   subjects. Errors in a Document class that holds a conform document are left
+   out, as the tool does.
    A class collection's own sparqlValidationResults are not listed: the library
    only fills them with copies of the maturity-level report's missing classes
    and unused optional properties, which maturityLevelErrors adds with their
@@ -385,7 +388,8 @@ function subjectBlockUrl(
    - context: what is built up so far
    - subject: the subject to list
    - subjectUrl: the fragment of the subject's block
-   - includeErrors: false to list only valid occurrences (a conform document)
+   - includeErrors: false to list only valid occurrences (a conform document,
+     a nested subject)
 */
 function addSubject(
   context: MinimizeContext,
@@ -415,7 +419,7 @@ function addSubject(
         includeErrors,
       );
     }
-    addNestedSubjects(context, property, propertyUrl, includeErrors);
+    addNestedSubjects(context, property, propertyUrl);
   });
 }
 
@@ -464,8 +468,10 @@ function addPropertyOccurrences(
   }
   if (!includeErrors) return;
   if (!property.valid) {
-    invalidPropertyErrors(property).forEach((error) => {
-      minimizedResult.errors.push({ ...error, url: propertyUrl, shape });
+    minimizedResult.errors.push({
+      ...invalidPropertyError(property),
+      url: propertyUrl,
+      shape,
     });
   }
   sparqlResults.forEach((result) => {
@@ -480,19 +486,18 @@ function addPropertyOccurrences(
 
 /* Lists the subjects among a property's values that are not listed elsewhere:
    not a top-level subject, and not already listed under another property.
-   Each gets the block <property>-V, V its position among all values.
+   Each gets the block <property>-V, V its position among all values. Only
+   their valid occurrences and shapes are listed: the tool's error list leaves
+   the errors of nested subjects out.
    param:
    - context: what is built up so far
    - property: the property whose values to look at
    - propertyUrl: the fragment of the property's block
-   - includeErrors: passed on, so a conform document's nested subjects are
-     left out like the document itself
 */
 function addNestedSubjects(
   context: MinimizeContext,
   property: ValidatedProperty | ProcessedProperty,
   propertyUrl: string,
-  includeErrors: boolean,
 ) {
   (property.value as unknown[]).forEach((value, valueIndex) => {
     if (!isSubject(value)) return;
@@ -500,7 +505,7 @@ function addNestedSubjects(
     if (context.listedNestedSubjectUris.has(value.uri)) return;
     context.listedNestedSubjectUris.add(value.uri);
     const nestedSubjectUrl = `${propertyUrl}-${valueIndex + 1}`;
-    addSubject(context, value, nestedSubjectUrl, includeErrors);
+    addSubject(context, value, nestedSubjectUrl, false);
   });
 }
 
@@ -509,39 +514,42 @@ function withMaturityLevel(maturityLevel?: string): { maturityLevel?: string } {
   return maturityLevel ? { maturityLevel } : {};
 }
 
-/* The errors of an invalid property, as text. getPropertyErrorMessages (the
-   frontend's) returns a fixed message for too many values or an empty value,
-   but otherwise the values themselves, which can be nested subjects. With no
-   value found, those values are the library's placeholder ("Waarde niet
-   gevonden"), which is the message. Otherwise they are the offending values:
-   one "invalid value" error per value, naming it (a nested subject by its
-   URI), so a stored message is always text.
+/* The error of an invalid property, as text: one error, like the tool's one
+   entry. getPropertyErrorMessages (the frontend's) returns a fixed message for
+   too many values or an empty value, but otherwise the values themselves,
+   which can be nested subjects. With no value found, that value is the
+   library's placeholder ("Waarde niet gevonden"), which is the message.
+   Otherwise they are the offending values: an "invalid value" error naming
+   them (a nested subject by its URI), so a stored message is always text.
    param:
    - property: the invalid property
    returns:
-   - { message, value? } per error
+   - { message, values? }
 */
-function invalidPropertyErrors(
+function invalidPropertyError(
   property: ValidatedProperty,
-): Pick<MinimizedError, 'message' | 'value'>[] {
+): Pick<MinimizedError, 'message' | 'values'> {
   const messages = getPropertyErrorMessages(
     property.value,
     property.actualCount,
     property.maxCount,
   );
   if (messages !== property.value || property.actualCount === 0) {
-    return messages.map((message) => ({ message: String(message) }));
+    return { message: messages.map(String).join(' ') };
   }
-  return (property.value as unknown[]).map((value) => ({
+  return {
     message: 'Ongeldige waarde',
-    value: isSubject(value) ? value.uri : String(value),
-  }));
+    values: (property.value as unknown[]).map((value) =>
+      isSubject(value) ? value.uri : String(value),
+    ),
+  };
 }
 
 /* The errors the maturity-level report adds on top of the per-subject results:
    a class that was not found, an optional property no subject used, and a
    mandataris that is not a URI from the mandatendatabank. They carry the level
-   they belong to. An unused optional property also names its shape when the
+   they belong to. As in the tool, a missing class or unused optional property
+   is only listed when its class has a block in the result. An unused optional property also names its shape when the
    minimized result lists one for that class and path, so it fails that shape rather
    than counting as a separate rule.
    param:
@@ -557,7 +565,7 @@ function maturityLevelErrors(
   const errors: MinimizedError[] = [];
   const classUrl = (classURI: string) => {
     const index = res.classes.findIndex((c) => c.classURI === classURI);
-    return index === -1 ? {} : { url: `${BLOCK}${index + 1}` };
+    return index === -1 ? undefined : `${BLOCK}${index + 1}`;
   };
   const shapeFor = (classURI: string, path: string) => {
     const match = Object.entries(shapes).find(
@@ -577,17 +585,21 @@ function maturityLevelErrors(
     const report = value as specificMaturityLevelReport;
     const level = withMaturityLevel(report.maturityLevel);
     report.missingClasses.forEach((missingClass) => {
+      const url = classUrl(missingClass);
+      if (!url) return;
       errors.push({
         message: 'Klasse niet gevonden',
-        ...classUrl(missingClass),
+        url,
         class: missingClass,
         ...level,
       });
     });
     report.missingOptionalProperties.forEach((missing) => {
+      const url = classUrl(missing.targetClass);
+      if (!url) return;
       errors.push({
         message: 'Optionele eigenschap werd nergens gebruikt.',
-        ...classUrl(missing.targetClass),
+        url,
         ...shapeFor(missing.targetClass, missing.path),
         class: missing.targetClass,
         path: missing.path,

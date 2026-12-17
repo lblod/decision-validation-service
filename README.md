@@ -390,7 +390,7 @@ Every successful validation writes one resource to the reports graph:
 
 ### The stored minimized result
 
-The minimized result lists every valid and every failing occurrence, each with the
+The minimized result lists every valid occurrence and every error, each with the
 fragment of its block in
 [frontend-validation-tool](https://github.com/lblod/frontend-validation-tool),
 plus the property shapes they refer to. It grows with the number of
@@ -426,21 +426,25 @@ the Notulen that was 9.7 MB as `res`).
   list, such as an optional property without a value.
 - `valid`: one entry per property of a subject that is valid, has a value and
   has no SPARQL results.
-- `errors`: one entry per failing occurrence and message: an invalid
-  cardinality (too many values, or an empty value), an invalid value
-  (`Ongeldige waarde`, naming the `value`, a nested subject by its URI), a
-  SPARQL result on a property or on a subject, and the maturity-level
-  errors: a class that was not found, an optional property no subject used
-  (which also names its shape when one is listed for that class and path), and
-  a mandataris that is not a URI from the mandatendatabank. A missing class or
-  unused optional property is listed once, from the maturity-level report: the
-  library also copies it onto the class as a SPARQL result, which is left out.
+- `errors`: the errors frontend-validation-tool lists, one entry per entry in
+  its list, so `errors.length` is the tool's "Aantal fouten". That is one entry
+  per invalid property: an invalid cardinality (too many values, or an empty
+  or missing value) or invalid values (`Ongeldige waarde`, naming them in
+  `values`, a nested subject by its URI). Then one per SPARQL result on a
+  property or on a subject, and the maturity-level errors: a class that was not
+  found and an optional property no subject used (both only when the class has
+  a block in the result; the unused property also names its shape when one is
+  listed for that class and path), and a mandataris that is not a URI from the
+  mandatendatabank. A missing class or unused optional property is listed
+  once, from the maturity-level report: the library also copies it onto the
+  class as a SPARQL result, which is left out.
   An error about a property always names its `shape` (a blank-node shape by
   its class and path key, as in `shapes`); an error about a subject names its
   `class`, and its node shape when that has a URI. An error carries
   `maturityLevel` when it has its own level; otherwise its shape's level
-  applies. Errors in a Document class that holds a conform document are left
-  out, including those of the subjects nested in it, as the tool does.
+  applies. As in the tool's list, errors in a Document class that holds a
+  conform document are left out, and so are the errors of a subject that only
+  occurs nested (see below).
 
 #### Linking to the validation tool
 
@@ -462,7 +466,8 @@ The fragments follow how the tool renders the full result, with every index
 
 Every top-level subject is listed once, at its own block. A subject that is
 only reachable as a nested value (a mandataris present at the zitting) is
-listed once, at its first nested block.
+listed once, at its first nested block, with its valid occurrences and shapes
+but without errors: the tool's error list only covers top-level subjects.
 
 #### Percentage per maturity level
 
@@ -500,7 +505,7 @@ npm run test:types   # typecheck the tests (the build tsconfig excludes them)
 ```
 
 - `test/resource.test.ts`: type inference against a dataset (type first, relation fallback, neither, missing `prov:wasDerivedFrom`).
-- `test/validation.test.ts`: the stored minimized result: the fragment of every valid and failing occurrence (a class with a single subject, a class with several, a nested-only subject at its value position), a top-level subject listed once even when nested elsewhere, an optional property without a value listed only as a shape, a blank-node shape keyed by class and path, a missing property and an empty value with the tool's message, an invalid value named as text, SPARQL results one per message, the conform-document skip (nested subjects included), the maturity-level errors (a missing class or unused optional property once, not again as the library's copy on the class), and the rule counts per maturity level. Also what `validateDocumentType` asks the library for and returns (`res` and the minimized result only).
+- `test/validation.test.ts`: the stored minimized result: the fragment of every valid and failing occurrence (a class with a single subject, a class with several, a nested-only subject at its value position), a top-level subject listed once even when nested elsewhere, an optional property without a value listed only as a shape, a blank-node shape keyed by class and path, a missing property and an empty value with the tool's message, the invalid values of a property named as text in one error, SPARQL results one per message, the conform-document skip, no errors for a nested-only subject, the maturity-level errors (a missing class or unused optional property once, not again as the library's copy on the class, and not for a class without a block), and the rule counts per maturity level. Also what `validateDocumentType` asks the library for and returns (`res` and the minimized result only).
 - `test/blueprints.test.ts`: the real library resolves each document type to a shape.
 - `test/reports.test.ts`: the `ext:libDecisionValidationJSON` serialisation (only the minimized result, never `res` or the SHACL report), the graph/prefixes of the stored report, the source it records, that no `sh:sourceShape` is written, and the pointer written for a reused report.
 - `test/batch-query.test.ts`: which resources the cron picks up (known type/relation, no report from this service in the reports graph, limit, reports from another service ignored, a report of the same source offered for reuse including a fetch-failure one, a pointer report not offered) and in which order (newest `dct:created`/`geplandeStart` first, undated last, the newest kept under the limit, the delta listing left in its own order).

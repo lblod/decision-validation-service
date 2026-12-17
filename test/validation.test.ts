@@ -502,18 +502,17 @@ describe('minimizeResult', () => {
     ]);
   });
 
-  test('leaves out the errors of a subject nested in a conform document', () => {
+  test('lists the valid occurrences and shapes of a nested-only subject, but not its errors, like the tool error list', () => {
     const nested = subject('http://example.org/zitting', ZITTING, [
       shaped('geplandeStart', { valid: false, actualCount: 0, value: [] }),
+      shaped('locatie'),
     ]);
     const res = {
       classes: [
-        documentCollection([
-          object(
-            'http://example.org/doc/1',
-            [property(), property({ name: 'zitting', value: [nested] })],
-            { validCount: 2 },
-          ),
+        collection(AGENDAPUNT, [
+          subject('http://example.org/ap/1', AGENDAPUNT, [
+            shaped('zitting', { value: [nested], maturityLevel: undefined }),
+          ]),
         ]),
       ],
       maturity: 'Niveau 1',
@@ -522,7 +521,11 @@ describe('minimizeResult', () => {
     const minimized = minimizeResult(res, 'Notulen');
 
     expect(minimized.errors).toEqual([]);
-    // Its shape is still described, so it counts as a rule.
+    expect(minimized.valid).toEqual([
+      { shape: `${SHAPES}zitting`, url: '#validationBlock-1-1' },
+      { shape: `${SHAPES}locatie`, url: '#validationBlock-1-1-1-2' },
+    ]);
+    // Its failing shape is still described, so it counts as a rule.
     expect(minimized.shapes).toHaveProperty(`${SHAPES}geplandeStart`);
   });
 
@@ -598,13 +601,9 @@ describe('minimizeResult', () => {
       'Notulen',
     );
 
+    // Stemming has no block in the result, so, as in the tool, its missing
+    // class is not listed.
     expect(minimized.errors.slice(1)).toEqual([
-      // No block for a class that is not in the result.
-      {
-        message: 'Klasse niet gevonden',
-        class: `${BESLUIT}Stemming`,
-        maturityLevel: 'Niveau 2',
-      },
       // An unused optional property names the shape listed for it.
       {
         message: 'Optionele eigenschap werd nergens gebruikt.',
@@ -622,7 +621,7 @@ describe('minimizeResult', () => {
     ]);
   });
 
-  test('names the invalid value of a property as text, a nested subject by its URI', () => {
+  test('names the invalid values of a property as text in one error, a nested subject by its URI', () => {
     const document = subject('http://example.org/doc', DOCUMENT, []);
     const res = {
       classes: [
@@ -649,15 +648,10 @@ describe('minimizeResult', () => {
     const minimized = minimizeResult(res, 'Notulen');
 
     expect(minimized.errors).toEqual([
+      // One error per property, as the tool counts it.
       {
         message: 'Ongeldige waarde',
-        value: 'http://example.org/doc',
-        url: '#validationBlock-1-1',
-        shape: `${SHAPES}inhoud`,
-      },
-      {
-        message: 'Ongeldige waarde',
-        value: 'not a date',
+        values: ['http://example.org/doc', 'not a date'],
         url: '#validationBlock-1-1',
         shape: `${SHAPES}inhoud`,
       },
@@ -693,25 +687,24 @@ describe('maturityLevelScores', () => {
   });
 
   test('counts maturity-level errors without a listed shape as failed rules', () => {
-    const minimized = minimizeResult(
-      zittingResult({
-        maturityLevelReport: {
-          foundMaturity: 'Niveau 1',
-          maturityLevel2Report: {
-            maturityLevel: 'Niveau 2',
-            missingClasses: [`${BESLUIT}Stemming`],
-            missingOptionalProperties: [
-              {
-                targetClass: AGENDAPUNT,
-                path: 'http://example.org/beschrijving',
-              },
-            ],
-            invalidProperties: [],
-          },
+    const result = zittingResult({
+      maturityLevelReport: {
+        foundMaturity: 'Niveau 1',
+        maturityLevel2Report: {
+          maturityLevel: 'Niveau 2',
+          missingClasses: [`${BESLUIT}Stemming`],
+          missingOptionalProperties: [
+            {
+              targetClass: AGENDAPUNT,
+              path: 'http://example.org/beschrijving',
+            },
+          ],
+          invalidProperties: [],
         },
-      }),
-      'Notulen',
-    );
+      },
+    });
+    result.classes.push(collection(`${BESLUIT}Stemming`, []));
+    const minimized = minimizeResult(result, 'Notulen');
 
     expect(maturityLevelScores(minimized)).toEqual({
       // beschrijving now fails: the unused optional property names its shape.
